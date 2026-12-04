@@ -75,7 +75,10 @@ pub fn calculate(project: &Project) -> CalculationResult {
             part_usage[part_idx].reason = Some(UnplacedReason::InvalidSize);
             continue;
         }
-        if !stock.iter().any(|s| s.is_valid() && fits(part.width, part.height, s)) {
+        if !stock
+            .iter()
+            .any(|s| s.is_valid() && fits(part.width, part.height, s))
+        {
             part_usage[part_idx].reason = Some(UnplacedReason::TooLarge);
             continue;
         }
@@ -102,7 +105,11 @@ pub fn calculate(project: &Project) -> CalculationResult {
         b.height
             .partial_cmp(&a.height)
             .unwrap_or(std::cmp::Ordering::Equal)
-            .then(b.width.partial_cmp(&a.width).unwrap_or(std::cmp::Ordering::Equal))
+            .then(
+                b.width
+                    .partial_cmp(&a.width)
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
     });
 
     let mut left: Vec<u32> = stock.iter().map(|s| s.qty_available).collect();
@@ -126,8 +133,7 @@ pub fn calculate(project: &Project) -> CalculationResult {
             };
 
         let line_stock = &stock[line];
-        let (placed, taken) =
-            pack_sheet(&remaining, line_stock.width, line_stock.height, kerf);
+        let (placed, taken) = pack_sheet(&remaining, line_stock.width, line_stock.height, kerf);
         if placed.is_empty() {
             break; // cannot happen (choose_sheet checks), but never loop forever
         }
@@ -165,7 +171,9 @@ pub fn calculate(project: &Project) -> CalculationResult {
 
     // Whatever is left could not be placed
     for cut in &remaining {
-        part_usage[cut.part_idx].reason.get_or_insert(UnplacedReason::NoStock);
+        part_usage[cut.part_idx]
+            .reason
+            .get_or_insert(UnplacedReason::NoStock);
     }
     for pu in &mut part_usage {
         pu.unplaced = pu.required.saturating_sub(pu.placed);
@@ -286,7 +294,11 @@ fn choose_sheet(
                     Some((bi, by)) => {
                         let better = y > by + 1e-9
                             || ((y - by).abs() <= 1e-9 && s.area() < stock[bi].area());
-                        if better { Some((i, y)) } else { Some((bi, by)) }
+                        if better {
+                            Some((i, y))
+                        } else {
+                            Some((bi, by))
+                        }
                     }
                 };
             }
@@ -469,10 +481,7 @@ fn find_empty_rectangles(
             }
             let mut s = false;
             for cut in &normalized {
-                if cut.x1 < a - 1e-9
-                    && cut.x2 > i + 1e-9
-                    && cut.y1 < n - 1e-9
-                    && cut.y2 > t + 1e-9
+                if cut.x1 < a - 1e-9 && cut.x2 > i + 1e-9 && cut.y1 < n - 1e-9 && cut.y2 > t + 1e-9
                 {
                     s = true;
                     break;
@@ -618,7 +627,10 @@ mod tests {
         let r = calculate(&p);
         assert_valid(&p, &r);
         let u = line(&r, "S-001");
-        assert_eq!((u.in_stock, u.required, u.remaining, u.shortfall), (5, 3, 2, 0));
+        assert_eq!(
+            (u.in_stock, u.required, u.remaining, u.shortfall),
+            (5, 3, 2, 0)
+        );
         assert_eq!(r.summary.sheets_needed, 3);
         assert_eq!(r.summary.sheets_to_order, 0);
         assert!(r.sheets.iter().all(|s| !s.from_order));
@@ -671,7 +683,10 @@ mod tests {
         let r = calculate(&p);
         assert_valid(&p, &r);
         let u = line(&r, "S-001");
-        assert_eq!((u.in_stock, u.required, u.remaining, u.shortfall), (2, 3, 0, 1));
+        assert_eq!(
+            (u.in_stock, u.required, u.remaining, u.shortfall),
+            (2, 3, 0, 1)
+        );
         assert_eq!(r.summary.sheets_needed, 3);
         assert_eq!(r.summary.sheets_from_stock, 2);
         assert_eq!(r.summary.sheets_to_order, 1);
@@ -710,7 +725,11 @@ mod tests {
         assert_eq!(r.part_usage[0].unplaced, 2);
         assert_eq!(r.part_usage[0].reason, Some(UnplacedReason::TooLarge));
         assert_eq!(r.part_usage[1].placed, 1);
-        assert!(r.sheets.iter().flat_map(|s| &s.placed_cuts).all(|c| c.width <= 1000.0));
+        assert!(r
+            .sheets
+            .iter()
+            .flat_map(|s| &s.placed_cuts)
+            .all(|c| c.width <= 1000.0));
     }
 
     #[test]
@@ -759,10 +778,7 @@ mod tests {
     fn non_orderable_lines_are_not_used_for_extra_sheets() {
         let mut remnant = StockSheet::new("R-001".into(), 1000.0, 1000.0, 1);
         remnant.orderable = false;
-        let p = project(
-            vec![remnant],
-            vec![Part::new("A".into(), 600.0, 600.0, 2)],
-        );
+        let p = project(vec![remnant], vec![Part::new("A".into(), 600.0, 600.0, 2)]);
         let r = calculate(&p);
         assert_valid(&p, &r);
         assert_eq!(r.summary.sheets_needed, 1);
@@ -866,7 +882,12 @@ mod tests {
 
     #[test]
     fn test_find_empty_rectangles() {
-        let cuts = vec![Rect { x: 100.0, y: 100.0, width: 200.0, height: 200.0 }];
+        let cuts = vec![Rect {
+            x: 100.0,
+            y: 100.0,
+            width: 200.0,
+            height: 200.0,
+        }];
         let empty = find_empty_rectangles(&cuts, 1000.0, 1000.0, 50.0);
         assert!(!empty.is_empty());
     }

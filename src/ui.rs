@@ -299,7 +299,6 @@ impl History {
     }
 }
 
-
 impl Default for MaterialCutApp {
     fn default() -> Self {
         Self {
@@ -365,7 +364,11 @@ impl MaterialCutApp {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.display().to_string());
-                format!("{}{} - Material Cut", if self.project_dirty { "* " } else { "" }, name)
+                format!(
+                    "{}{} - Material Cut",
+                    if self.project_dirty { "* " } else { "" },
+                    name
+                )
             }
             None => {
                 if self.project_dirty {
@@ -432,10 +435,7 @@ impl MaterialCutApp {
     /// Drain the background job channel once per frame; keeps repainting while
     /// the job runs so the spinner animates and the result lands promptly.
     fn poll_busy_task(&mut self, ctx: &egui::Context) {
-        let outcome = self
-            .busy_task
-            .as_ref()
-            .map(|t| t.rx.try_recv());
+        let outcome = self.busy_task.as_ref().map(|t| t.rx.try_recv());
         match outcome {
             Some(Ok(Ok(msg))) => {
                 self.set_status(msg);
@@ -494,7 +494,10 @@ impl MaterialCutApp {
             i.pointer.any_down()
                 || i.pointer.any_click()
                 || i.events.iter().any(|e| {
-                    matches!(e, egui::Event::Text(_) | egui::Event::Key { pressed: true, .. })
+                    matches!(
+                        e,
+                        egui::Event::Text(_) | egui::Event::Key { pressed: true, .. }
+                    )
                 })
         });
         if interacting {
@@ -506,7 +509,10 @@ impl MaterialCutApp {
     ///
     /// This is the only place that records history, so a new edit site cannot forget to.
     fn end_edit_frame(&mut self) {
-        let changed = self.pre_edit.as_ref().is_some_and(|before| before != &self.project);
+        let changed = self
+            .pre_edit
+            .as_ref()
+            .is_some_and(|before| before != &self.project);
         if !changed {
             return;
         }
@@ -527,7 +533,9 @@ impl MaterialCutApp {
     }
 
     fn undo(&mut self) {
-        let Some(previous) = self.history.undo(&self.project) else { return };
+        let Some(previous) = self.history.undo(&self.project) else {
+            return;
+        };
         self.project = previous;
         // The undo must not itself be captured as a new edit.
         self.pre_edit = None;
@@ -536,7 +544,9 @@ impl MaterialCutApp {
     }
 
     fn redo(&mut self) {
-        let Some(next) = self.history.redo(&self.project) else { return };
+        let Some(next) = self.history.redo(&self.project) else {
+            return;
+        };
         self.project = next;
         self.pre_edit = None;
         self.needs_recalculate = true;
@@ -700,7 +710,11 @@ impl MaterialCutApp {
         let is_hgb = path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case(crate::hgb::EXTENSION));
-        let path = if is_hgb { path } else { path.with_extension(crate::hgb::EXTENSION) };
+        let path = if is_hgb {
+            path
+        } else {
+            path.with_extension(crate::hgb::EXTENSION)
+        };
         match save_project(&self.project, self.calculation_result.as_ref(), &path) {
             Ok(()) => {
                 self.project_path = Some(path.clone());
@@ -787,9 +801,7 @@ impl MaterialCutApp {
         // While a dialog is up it owns the keyboard: only Esc reaches through,
         // so Ctrl+O can't spawn a file picker behind the New Project window.
         if self.new_project.open || self.show_settings || self.pending_confirm.is_some() {
-            let esc = ctx.input_mut(|i| {
-                i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
-            });
+            let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             if esc {
                 self.new_project.open = false;
                 self.show_settings = false;
@@ -906,7 +918,9 @@ impl eframe::App for MaterialCutApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // The window X and Alt+F4 arrive as a close request. Refuse it while there is
         // unsaved work and ask instead; `exit_confirmed` lets the retry through.
-        if self.project_dirty && !self.exit_confirmed && ctx.input(|i| i.viewport().close_requested())
+        if self.project_dirty
+            && !self.exit_confirmed
+            && ctx.input(|i| i.viewport().close_requested())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pending_confirm = Some(PendingAction::Exit);
@@ -959,7 +973,11 @@ impl eframe::App for MaterialCutApp {
                             self.show_settings = true;
                         }
                         ui.separator();
-                        if ui.button("Save").on_hover_text("Save project (Ctrl+S)").clicked() {
+                        if ui
+                            .button("Save")
+                            .on_hover_text("Save project (Ctrl+S)")
+                            .clicked()
+                        {
                             self.save_project_file();
                         }
                         if ui.button("Open").on_hover_text("Ctrl+O").clicked() {
@@ -1097,11 +1115,7 @@ impl eframe::App for MaterialCutApp {
                 ui.horizontal(|ui| {
                     if let Some(task) = &self.busy_task {
                         ui.spinner();
-                        ui.label(
-                            egui::RichText::new(&task.label)
-                                .size(12.0)
-                                .weak(),
-                        );
+                        ui.label(egui::RichText::new(&task.label).size(12.0).weak());
                     } else {
                         let msg = egui::RichText::new(&self.status_message).size(12.0);
                         if self.status_is_error {
@@ -1113,15 +1127,21 @@ impl eframe::App for MaterialCutApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.separator();
                         ui.label(
-                            egui::RichText::new(format!("Unit: {}", self.project.unit_system.label()))
-                                .weak()
-                                .size(12.0),
+                            egui::RichText::new(format!(
+                                "Unit: {}",
+                                self.project.unit_system.label()
+                            ))
+                            .weak()
+                            .size(12.0),
                         );
                         ui.separator();
                         ui.label(
-                            egui::RichText::new(format!("Stock lines: {}", self.project.stock.len()))
-                                .weak()
-                                .size(12.0),
+                            egui::RichText::new(format!(
+                                "Stock lines: {}",
+                                self.project.stock.len()
+                            ))
+                            .weak()
+                            .size(12.0),
                         );
                         ui.separator();
                         ui.label(
@@ -1192,7 +1212,9 @@ impl MaterialCutApp {
     /// deliberately no title-bar close button - a click outside this question should
     /// not be read as an answer.
     fn render_confirm_discard(&mut self, ctx: &egui::Context) {
-        let Some(action) = self.pending_confirm.clone() else { return };
+        let Some(action) = self.pending_confirm.clone() else {
+            return;
+        };
 
         let name = self
             .project_path
@@ -1221,8 +1243,11 @@ impl MaterialCutApp {
                 );
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    let save_label =
-                        if can_save_in_place { "Save and continue" } else { "Save as..." };
+                    let save_label = if can_save_in_place {
+                        "Save and continue"
+                    } else {
+                        "Save as..."
+                    };
                     let save = egui::Button::new(egui::RichText::new(save_label).strong())
                         .fill(self.accent());
                     if ui.add(save).clicked() {
@@ -1347,17 +1372,18 @@ impl MaterialCutApp {
                     .as_deref()
                     .and_then(|png| crate::hgb::decode_png(png).ok())
                     .map(|(w, h, px)| {
-                        let img = egui::ColorImage::from_rgba_unmultiplied(
-                            [w as usize, h as usize],
-                            &px,
-                        );
+                        let img =
+                            egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px);
                         ctx.load_texture(
                             format!("recent:{}", path.display()),
                             img,
                             egui::TextureOptions::LINEAR,
                         )
                     });
-                Some(RecentCard { texture, meta: preview.meta })
+                Some(RecentCard {
+                    texture,
+                    meta: preview.meta,
+                })
             });
         }
         if !self
@@ -1374,7 +1400,9 @@ impl MaterialCutApp {
         let mut to_open: Option<PathBuf> = None;
         ui.horizontal_wrapped(|ui| {
             for path in &self.recent {
-                let Some(Some(card)) = self.recent_cards.get(path) else { continue };
+                let Some(Some(card)) = self.recent_cards.get(path) else {
+                    continue;
+                };
                 let name = path
                     .file_stem()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -1405,7 +1433,10 @@ impl MaterialCutApp {
                             card.meta.stock_lines, card.meta.part_types
                         );
                         if let Some(w) = card.meta.waste_percent {
-                            line.push_str(&format!(" - {} sheets, {:.1}% waste", card.meta.sheets, w));
+                            line.push_str(&format!(
+                                " - {} sheets, {:.1}% waste",
+                                card.meta.sheets, w
+                            ));
                         }
                         ui.label(egui::RichText::new(line).weak().size(11.0));
                         ui.label(
@@ -1543,7 +1574,12 @@ impl MaterialCutApp {
                 changed = true;
             }
             if ui.button("+ Add sheet").clicked() {
-                let (w, h) = self.project.stock.last().map(|s| (s.width, s.height)).unwrap_or((0.0, 0.0));
+                let (w, h) = self
+                    .project
+                    .stock
+                    .last()
+                    .map(|s| (s.width, s.height))
+                    .unwrap_or((0.0, 0.0));
                 let no = self.project.next_sheet_no();
                 self.project.stock.push(StockSheet::new(no, w, h, 1));
                 changed = true;
@@ -1552,7 +1588,10 @@ impl MaterialCutApp {
                 ui.colored_label(RED, "Add at least one stock sheet to place parts.");
             }
             if !dups.is_empty() {
-                ui.colored_label(RED, format!("Sheet numbers must be unique: {}", dups.join(", ")));
+                ui.colored_label(
+                    RED,
+                    format!("Sheet numbers must be unique: {}", dups.join(", ")),
+                );
             }
             ui.label(
                 egui::RichText::new("Uncheck Orderable for remnants and one-off offcuts.")
@@ -1563,31 +1602,51 @@ impl MaterialCutApp {
 
         // ---- Step 2: cutting rules ----
         Self::step_card(ui, "2", "Cutting rules", |ui| {
-            egui::Grid::new("settings_grid").num_columns(2).show(ui, |ui| {
-                ui.label("Kerf:");
-                ui.horizontal(|ui| {
-                    changed |= drag_value(ui, egui::DragValue::new(&mut self.project.kerf).speed(0.1).clamp_range(0.0..=100.0))
+            egui::Grid::new("settings_grid")
+                .num_columns(2)
+                .show(ui, |ui| {
+                    ui.label("Kerf:");
+                    ui.horizontal(|ui| {
+                        changed |= drag_value(
+                            ui,
+                            egui::DragValue::new(&mut self.project.kerf)
+                                .speed(0.1)
+                                .clamp_range(0.0..=100.0),
+                        )
                         .changed();
-                    ui.label(unit);
-                });
-                ui.end_row();
-                ui.label("Min offcut:");
-                ui.horizontal(|ui| {
-                    changed |= drag_value(ui, egui::DragValue::new(&mut self.project.min_offcut_size).speed(1.0).clamp_range(0.0..=10000.0))
+                        ui.label(unit);
+                    });
+                    ui.end_row();
+                    ui.label("Min offcut:");
+                    ui.horizontal(|ui| {
+                        changed |= drag_value(
+                            ui,
+                            egui::DragValue::new(&mut self.project.min_offcut_size)
+                                .speed(1.0)
+                                .clamp_range(0.0..=10000.0),
+                        )
                         .changed();
-                    ui.label(unit);
+                        ui.label(unit);
+                    });
+                    ui.end_row();
+                    ui.label("Sheet choice:");
+                    ui.horizontal_wrapped(|ui| {
+                        for policy in [
+                            SheetPolicy::BestYield,
+                            SheetPolicy::SmallestFirst,
+                            SheetPolicy::LargestFirst,
+                        ] {
+                            changed |= ui
+                                .selectable_value(
+                                    &mut self.project.sheet_policy,
+                                    policy,
+                                    policy.label(),
+                                )
+                                .changed();
+                        }
+                    });
+                    ui.end_row();
                 });
-                ui.end_row();
-                ui.label("Sheet choice:");
-                ui.horizontal_wrapped(|ui| {
-                    for policy in [SheetPolicy::BestYield, SheetPolicy::SmallestFirst, SheetPolicy::LargestFirst] {
-                        changed |= ui
-                            .selectable_value(&mut self.project.sheet_policy, policy, policy.label())
-                            .changed();
-                    }
-                });
-                ui.end_row();
-            });
             changed |= ui
                 .checkbox(
                     &mut self.project.allow_extra_sheets,
@@ -1613,15 +1672,34 @@ impl MaterialCutApp {
                 ui.end_row();
                 for (i, part) in self.project.parts.iter_mut().enumerate() {
                     changed |= ui
-                        .add(egui::TextEdit::singleline(&mut part.label).desired_width(70.0).hint_text(format!("P{}", i + 1)))
+                        .add(
+                            egui::TextEdit::singleline(&mut part.label)
+                                .desired_width(70.0)
+                                .hint_text(format!("P{}", i + 1)),
+                        )
                         .changed();
-                    changed |= drag_value(ui, egui::DragValue::new(&mut part.width).speed(1.0).clamp_range(0.001..=100000.0))
-                        .changed();
-                    changed |= drag_value(ui, egui::DragValue::new(&mut part.height).speed(1.0).clamp_range(0.001..=100000.0))
-                        .changed();
-                    changed |= drag_value(ui, egui::DragValue::new(&mut part.quantity).speed(1.0).clamp_range(0..=10000))
-                        .on_hover_text("Set to 0 to skip this cut without deleting the row")
-                        .changed();
+                    changed |= drag_value(
+                        ui,
+                        egui::DragValue::new(&mut part.width)
+                            .speed(1.0)
+                            .clamp_range(0.001..=100000.0),
+                    )
+                    .changed();
+                    changed |= drag_value(
+                        ui,
+                        egui::DragValue::new(&mut part.height)
+                            .speed(1.0)
+                            .clamp_range(0.001..=100000.0),
+                    )
+                    .changed();
+                    changed |= drag_value(
+                        ui,
+                        egui::DragValue::new(&mut part.quantity)
+                            .speed(1.0)
+                            .clamp_range(0..=10000),
+                    )
+                    .on_hover_text("Set to 0 to skip this cut without deleting the row")
+                    .changed();
                     if ui.small_button("Remove").clicked() {
                         to_remove = Some(i);
                     }
@@ -1634,7 +1712,9 @@ impl MaterialCutApp {
             }
             ui.horizontal(|ui| {
                 if ui.button("+ Add cut").clicked() {
-                    self.project.parts.push(Part::new(String::new(), 0.0, 0.0, 1));
+                    self.project
+                        .parts
+                        .push(Part::new(String::new(), 0.0, 0.0, 1));
                     changed = true;
                 }
                 if ui.small_button("Clear all").clicked() {
@@ -1696,7 +1776,8 @@ impl MaterialCutApp {
             .inner_margin(egui::Margin::same(12.0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let (bar, _) = ui.allocate_exact_size(egui::vec2(3.0, 14.0), egui::Sense::hover());
+                    let (bar, _) =
+                        ui.allocate_exact_size(egui::vec2(3.0, 14.0), egui::Sense::hover());
                     ui.painter().rect_filled(bar, 2.0, accent);
                     ui.label(egui::RichText::new(title).strong().size(15.0));
                 });
@@ -1719,7 +1800,11 @@ impl MaterialCutApp {
                 ui.set_max_width(150.0);
                 ui.set_min_height(if big { 58.0 } else { 44.0 });
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new(label).weak().size(if big { 10.5 } else { 10.0 }));
+                    ui.label(
+                        egui::RichText::new(label)
+                            .weak()
+                            .size(if big { 10.5 } else { 10.0 }),
+                    );
                     ui.add_space(2.0);
                     ui.label(
                         egui::RichText::new(value)
@@ -1737,34 +1822,65 @@ impl MaterialCutApp {
         let unit = self.new_project.unit.label();
         ui.horizontal(|ui| {
             ui.label("Unit system:");
-            if ui.selectable_label(self.new_project.unit == UnitSystem::Metric, "Metric (mm)").clicked() {
+            if ui
+                .selectable_label(self.new_project.unit == UnitSystem::Metric, "Metric (mm)")
+                .clicked()
+            {
                 self.new_project.unit = UnitSystem::Metric;
             }
-            if ui.selectable_label(self.new_project.unit == UnitSystem::Imperial, "Imperial (in)").clicked() {
+            if ui
+                .selectable_label(
+                    self.new_project.unit == UnitSystem::Imperial,
+                    "Imperial (in)",
+                )
+                .clicked()
+            {
                 self.new_project.unit = UnitSystem::Imperial;
             }
         });
         ui.separator();
 
         ui.label(egui::RichText::new("Stock sheet").strong().size(14.0));
-        egui::Grid::new("np_stock_grid").num_columns(2).spacing([12.0, 7.0]).show(ui, |ui| {
-            ui.label("Sheet No:");
-            ui.add(egui::TextEdit::singleline(&mut self.new_project.sheet_no).desired_width(130.0).hint_text("S-001"));
-            ui.end_row();
-            ui.label(format!("Width ({}):", unit));
-            drag_value(ui, egui::DragValue::new(&mut self.new_project.sheet_width).speed(1.0).clamp_range(0.0..=100000.0));
-            ui.end_row();
-            ui.label(format!("Length ({}):", unit));
-            drag_value(ui, egui::DragValue::new(&mut self.new_project.sheet_height).speed(1.0).clamp_range(0.0..=100000.0));
-            ui.end_row();
-            ui.label("In stock:");
-            drag_value(ui, egui::DragValue::new(&mut self.new_project.sheet_qty).speed(1.0).clamp_range(0..=100000));
-            ui.end_row();
-            ui.label("Orderable:");
-            ui.checkbox(&mut self.new_project.sheet_orderable, "")
-                .on_hover_text("Can more of this size be ordered when stock runs out?");
-            ui.end_row();
-        });
+        egui::Grid::new("np_stock_grid")
+            .num_columns(2)
+            .spacing([12.0, 7.0])
+            .show(ui, |ui| {
+                ui.label("Sheet No:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.new_project.sheet_no)
+                        .desired_width(130.0)
+                        .hint_text("S-001"),
+                );
+                ui.end_row();
+                ui.label(format!("Width ({}):", unit));
+                drag_value(
+                    ui,
+                    egui::DragValue::new(&mut self.new_project.sheet_width)
+                        .speed(1.0)
+                        .clamp_range(0.0..=100000.0),
+                );
+                ui.end_row();
+                ui.label(format!("Length ({}):", unit));
+                drag_value(
+                    ui,
+                    egui::DragValue::new(&mut self.new_project.sheet_height)
+                        .speed(1.0)
+                        .clamp_range(0.0..=100000.0),
+                );
+                ui.end_row();
+                ui.label("In stock:");
+                drag_value(
+                    ui,
+                    egui::DragValue::new(&mut self.new_project.sheet_qty)
+                        .speed(1.0)
+                        .clamp_range(0..=100000),
+                );
+                ui.end_row();
+                ui.label("Orderable:");
+                ui.checkbox(&mut self.new_project.sheet_orderable, "")
+                    .on_hover_text("Can more of this size be ordered when stock runs out?");
+                ui.end_row();
+            });
         ui.label(
             egui::RichText::new("More stock lines can be added later in the setup panel.")
                 .weak()
@@ -1773,47 +1889,92 @@ impl MaterialCutApp {
         ui.separator();
 
         ui.label(egui::RichText::new("Cutting rules").strong().size(14.0));
-        egui::Grid::new("np_settings_grid").num_columns(2).spacing([12.0, 7.0]).show(ui, |ui| {
-            ui.label(format!("Kerf ({}):", unit));
-            drag_value(ui, egui::DragValue::new(&mut self.new_project.kerf).speed(0.1).clamp_range(0.0..=100.0));
-            ui.end_row();
-            ui.label(format!("Min offcut ({}):", unit));
-            drag_value(ui, egui::DragValue::new(&mut self.new_project.min_offcut).speed(1.0).clamp_range(0.0..=10000.0));
-            ui.end_row();
-            ui.label("Extra sheets:");
-            ui.checkbox(&mut self.new_project.allow_extra_sheets, "Allow \"to order\" sheets when stock runs out");
-            ui.end_row();
-        });
+        egui::Grid::new("np_settings_grid")
+            .num_columns(2)
+            .spacing([12.0, 7.0])
+            .show(ui, |ui| {
+                ui.label(format!("Kerf ({}):", unit));
+                drag_value(
+                    ui,
+                    egui::DragValue::new(&mut self.new_project.kerf)
+                        .speed(0.1)
+                        .clamp_range(0.0..=100.0),
+                );
+                ui.end_row();
+                ui.label(format!("Min offcut ({}):", unit));
+                drag_value(
+                    ui,
+                    egui::DragValue::new(&mut self.new_project.min_offcut)
+                        .speed(1.0)
+                        .clamp_range(0.0..=10000.0),
+                );
+                ui.end_row();
+                ui.label("Extra sheets:");
+                ui.checkbox(
+                    &mut self.new_project.allow_extra_sheets,
+                    "Allow \"to order\" sheets when stock runs out",
+                );
+                ui.end_row();
+            });
         ui.separator();
 
         ui.label(egui::RichText::new("Required cuts").strong().size(14.0));
-        egui::ScrollArea::vertical().max_height(180.0).auto_shrink([false, true]).show(ui, |ui| {
-            let mut to_remove: Option<usize> = None;
-            egui::Grid::new("np_parts_grid").striped(true).show(ui, |ui| {
-                ui.strong("Label");
-                ui.strong(format!("Width ({})", unit));
-                ui.strong(format!("Length ({})", unit));
-                ui.strong("Qty");
-                ui.strong("");
-                ui.end_row();
-                for (i, p) in self.new_project.parts.iter_mut().enumerate() {
-                    ui.add(egui::TextEdit::singleline(&mut p.label).desired_width(70.0).hint_text(format!("P{}", i + 1)));
-                    drag_value(ui, egui::DragValue::new(&mut p.width).speed(1.0).clamp_range(0.0..=100000.0));
-                    drag_value(ui, egui::DragValue::new(&mut p.height).speed(1.0).clamp_range(0.0..=100000.0));
-                    drag_value(ui, egui::DragValue::new(&mut p.quantity).speed(1.0).clamp_range(0..=10000));
-                    if ui.small_button("Remove").clicked() {
-                        to_remove = Some(i);
-                    }
-                    ui.end_row();
+        egui::ScrollArea::vertical()
+            .max_height(180.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                let mut to_remove: Option<usize> = None;
+                egui::Grid::new("np_parts_grid")
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.strong("Label");
+                        ui.strong(format!("Width ({})", unit));
+                        ui.strong(format!("Length ({})", unit));
+                        ui.strong("Qty");
+                        ui.strong("");
+                        ui.end_row();
+                        for (i, p) in self.new_project.parts.iter_mut().enumerate() {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut p.label)
+                                    .desired_width(70.0)
+                                    .hint_text(format!("P{}", i + 1)),
+                            );
+                            drag_value(
+                                ui,
+                                egui::DragValue::new(&mut p.width)
+                                    .speed(1.0)
+                                    .clamp_range(0.0..=100000.0),
+                            );
+                            drag_value(
+                                ui,
+                                egui::DragValue::new(&mut p.height)
+                                    .speed(1.0)
+                                    .clamp_range(0.0..=100000.0),
+                            );
+                            drag_value(
+                                ui,
+                                egui::DragValue::new(&mut p.quantity)
+                                    .speed(1.0)
+                                    .clamp_range(0..=10000),
+                            );
+                            if ui.small_button("Remove").clicked() {
+                                to_remove = Some(i);
+                            }
+                            ui.end_row();
+                        }
+                    });
+                if let Some(idx) = to_remove {
+                    self.new_project.parts.remove(idx);
                 }
             });
-            if let Some(idx) = to_remove {
-                self.new_project.parts.remove(idx);
-            }
-        });
         ui.horizontal(|ui| {
             if ui.button("+ Add cut").clicked() {
-                self.new_project.parts.push(DraftPart { label: String::new(), width: 0.0, height: 0.0, quantity: 1 });
+                self.new_project.parts.push(DraftPart {
+                    label: String::new(),
+                    width: 0.0,
+                    height: 0.0,
+                    quantity: 1,
+                });
             }
             if self.new_project.parts.is_empty() {
                 ui.label(egui::RichText::new("No cuts yet - add at least one.").weak());
@@ -1910,9 +2071,29 @@ impl MaterialCutApp {
         // KPI tier 1: decision-critical numbers. Tier 2: supporting areas.
         let big: Vec<(&str, String, egui::Color32)> = vec![
             ("Sheets needed", sum.sheets_needed.to_string(), text_color),
-            ("To order", sum.sheets_to_order.to_string(), if sum.sheets_to_order > 0 { RED } else { text_color }),
-            ("Unplaced", sum.unplaced_units.to_string(), if sum.unplaced_units > 0 { RED } else { text_color }),
-            ("Total waste", format!("{:.1}%", sum.total_waste_percent), text_color),
+            (
+                "To order",
+                sum.sheets_to_order.to_string(),
+                if sum.sheets_to_order > 0 {
+                    RED
+                } else {
+                    text_color
+                },
+            ),
+            (
+                "Unplaced",
+                sum.unplaced_units.to_string(),
+                if sum.unplaced_units > 0 {
+                    RED
+                } else {
+                    text_color
+                },
+            ),
+            (
+                "Total waste",
+                format!("{:.1}%", sum.total_waste_percent),
+                text_color,
+            ),
         ];
         let small: Vec<(&str, String, egui::Color32)> = vec![
             ("From stock", sum.sheets_from_stock.to_string(), text_color),
@@ -1949,186 +2130,247 @@ impl MaterialCutApp {
             });
         ui.separator();
 
-        egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
-            // ---- Hero: the sheet layout ----
-            if result.sheets.is_empty() {
-                let msg = if self.project.parts.is_empty() {
-                    "Add required cuts to see the cutting layout."
-                } else if self.project.stock.is_empty() {
-                    "Add stock sheets to see the cutting layout."
+        egui::ScrollArea::vertical()
+            .auto_shrink([false; 2])
+            .show(ui, |ui| {
+                // ---- Hero: the sheet layout ----
+                if result.sheets.is_empty() {
+                    let msg = if self.project.parts.is_empty() {
+                        "Add required cuts to see the cutting layout."
+                    } else if self.project.stock.is_empty() {
+                        "Add stock sheets to see the cutting layout."
+                    } else {
+                        "No sheets to show - check stock quantities and part sizes."
+                    };
+                    ui.label(msg);
                 } else {
-                    "No sheets to show - check stock quantities and part sizes."
-                };
-                ui.label(msg);
-            } else {
-                Self::section_card(ui, "Sheet layout", |ui| {
-                    let sheet_idx = self.selected_sheet.unwrap_or(0).min(result.sheets.len() - 1);
-                    self.selected_sheet = Some(sheet_idx);
+                    Self::section_card(ui, "Sheet layout", |ui| {
+                        let sheet_idx = self
+                            .selected_sheet
+                            .unwrap_or(0)
+                            .min(result.sheets.len() - 1);
+                        self.selected_sheet = Some(sheet_idx);
 
-                    if result.sheets.len() > 1 {
-                        egui::ScrollArea::vertical()
-                            .max_height(76.0)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label("View sheet:");
-                                    for (i, sheet) in result.sheets.iter().enumerate() {
-                                        let text = if sheet.from_order {
-                                            format!("#{} {} (order)", i + 1, sheet.sheet_no)
-                                        } else {
-                                            format!("#{} {}", i + 1, sheet.sheet_no)
-                                        };
-                                        if ui.selectable_label(sheet_idx == i, text).clicked() {
-                                            self.selected_sheet = Some(i);
+                        if result.sheets.len() > 1 {
+                            egui::ScrollArea::vertical()
+                                .max_height(76.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label("View sheet:");
+                                        for (i, sheet) in result.sheets.iter().enumerate() {
+                                            let text = if sheet.from_order {
+                                                format!("#{} {} (order)", i + 1, sheet.sheet_no)
+                                            } else {
+                                                format!("#{} {}", i + 1, sheet.sheet_no)
+                                            };
+                                            if ui.selectable_label(sheet_idx == i, text).clicked() {
+                                                self.selected_sheet = Some(i);
+                                            }
                                         }
-                                    }
+                                    });
                                 });
-                            });
-                    }
-
-                    let sheet = &result.sheets[sheet_idx];
-                    ui.horizontal(|ui| {
-                        ui.strong(format!(
-                            "Sheet #{} - {} #{}  ({} x {} {})",
-                            sheet_idx + 1,
-                            sheet.sheet_no,
-                            sheet.line_unit_no,
-                            self.fmt_dim(sheet.sheet_width),
-                            self.fmt_dim(sheet.sheet_height),
-                            self.project.unit_system.label()
-                        ));
-                        if sheet.from_order {
-                            ui.colored_label(RED, "TO ORDER");
                         }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let view_moved = (self.canvas_zoom - 1.0).abs() > 0.001
-                                || self.canvas_offset != egui::Vec2::ZERO;
-                            if view_moved && ui.small_button("Reset view").clicked() {
-                                self.canvas_zoom = 1.0;
-                                self.canvas_offset = egui::Vec2::ZERO;
-                            }
-                            if ui.small_button("+").on_hover_text("Zoom in").clicked() {
-                                self.canvas_zoom = (self.canvas_zoom * 1.25).clamp(0.1, 5.0);
-                            }
-                            ui.label(
-                                egui::RichText::new(format!("{:.0}%", self.canvas_zoom * 100.0))
-                                    .weak()
-                                    .size(11.0),
-                            );
-                            if ui.small_button("-").on_hover_text("Zoom out").clicked() {
-                                self.canvas_zoom = (self.canvas_zoom / 1.25).clamp(0.1, 5.0);
-                            }
-                        });
-                    });
-                    self.render_canvas(ui, &result);
-                });
-            }
 
-            // ---- Stock usage ----
-            egui::CollapsingHeader::new("Stock usage").default_open(true).show(ui, |ui| {
-                ui.label(
-                    egui::RichText::new(format!(
+                        let sheet = &result.sheets[sheet_idx];
+                        ui.horizontal(|ui| {
+                            ui.strong(format!(
+                                "Sheet #{} - {} #{}  ({} x {} {})",
+                                sheet_idx + 1,
+                                sheet.sheet_no,
+                                sheet.line_unit_no,
+                                self.fmt_dim(sheet.sheet_width),
+                                self.fmt_dim(sheet.sheet_height),
+                                self.project.unit_system.label()
+                            ));
+                            if sheet.from_order {
+                                ui.colored_label(RED, "TO ORDER");
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let view_moved = (self.canvas_zoom - 1.0).abs() > 0.001
+                                        || self.canvas_offset != egui::Vec2::ZERO;
+                                    if view_moved && ui.small_button("Reset view").clicked() {
+                                        self.canvas_zoom = 1.0;
+                                        self.canvas_offset = egui::Vec2::ZERO;
+                                    }
+                                    if ui.small_button("+").on_hover_text("Zoom in").clicked() {
+                                        self.canvas_zoom =
+                                            (self.canvas_zoom * 1.25).clamp(0.1, 5.0);
+                                    }
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{:.0}%",
+                                            self.canvas_zoom * 100.0
+                                        ))
+                                        .weak()
+                                        .size(11.0),
+                                    );
+                                    if ui.small_button("-").on_hover_text("Zoom out").clicked() {
+                                        self.canvas_zoom =
+                                            (self.canvas_zoom / 1.25).clamp(0.1, 5.0);
+                                    }
+                                },
+                            );
+                        });
+                        self.render_canvas(ui, &result);
+                    });
+                }
+
+                // ---- Stock usage ----
+                egui::CollapsingHeader::new("Stock usage")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
                         "In stock: {} sheets ({})   |   Remaining after job: {} sheets ({})",
                         sum.stock_sheets_total,
                         self.fmt_area(sum.stock_area_total),
                         sum.stock_sheets_remaining,
                         self.fmt_area(sum.stock_area_remaining)
                     ))
-                    .weak(),
-                );
-                egui::Grid::new("stock_usage_grid").striped(true).show(ui, |ui| {
-                    for h in ["Sheet No", "Size", "In stock", "Required", "Remaining", "To order", "Yield"] {
-                        ui.strong(h);
-                    }
-                    ui.end_row();
-                    let unit = self.project.unit_system.label();
-                    for u in &result.stock_usage {
-                        ui.label(&u.sheet_no);
-                        ui.label(format!("{} x {} {}", self.fmt_dim(u.width), self.fmt_dim(u.height), unit));
-                        ui.label(u.in_stock.to_string());
-                        ui.label(u.required.to_string());
-                        let remaining = egui::RichText::new(u.remaining.to_string());
-                        ui.label(if u.in_stock > 0 && u.remaining == 0 { remaining.color(AMBER) } else { remaining });
-                        let order = egui::RichText::new(u.shortfall.to_string());
-                        ui.label(if u.shortfall > 0 { order.color(RED).strong() } else { order });
-                        if u.required > 0 {
-                            ui.label(format!("{:.1}%", u.yield_percent()));
-                        } else {
-                            ui.label("-");
-                        }
-                        ui.end_row();
-                    }
-                    let total_required: u32 = result.stock_usage.iter().map(|u| u.required).sum();
-                    let used: f64 = result.stock_usage.iter().map(|u| u.used_area).sum();
-                    let sheet_area: f64 = result.stock_usage.iter().map(|u| u.sheet_area).sum();
-                    ui.strong("Total");
-                    ui.label("");
-                    ui.strong(sum.stock_sheets_total.to_string());
-                    ui.strong(total_required.to_string());
-                    ui.strong(sum.stock_sheets_remaining.to_string());
-                    let to_order = egui::RichText::new(sum.sheets_to_order.to_string()).strong();
-                    ui.label(if sum.sheets_to_order > 0 { to_order.color(RED) } else { to_order });
-                    if sheet_area > 0.0 {
-                        ui.strong(format!("{:.1}%", 100.0 * used / sheet_area));
-                    } else {
-                        ui.label("-");
-                    }
-                    ui.end_row();
-                });
-            });
+                            .weak(),
+                        );
+                        egui::Grid::new("stock_usage_grid")
+                            .striped(true)
+                            .show(ui, |ui| {
+                                for h in [
+                                    "Sheet No",
+                                    "Size",
+                                    "In stock",
+                                    "Required",
+                                    "Remaining",
+                                    "To order",
+                                    "Yield",
+                                ] {
+                                    ui.strong(h);
+                                }
+                                ui.end_row();
+                                let unit = self.project.unit_system.label();
+                                for u in &result.stock_usage {
+                                    ui.label(&u.sheet_no);
+                                    ui.label(format!(
+                                        "{} x {} {}",
+                                        self.fmt_dim(u.width),
+                                        self.fmt_dim(u.height),
+                                        unit
+                                    ));
+                                    ui.label(u.in_stock.to_string());
+                                    ui.label(u.required.to_string());
+                                    let remaining = egui::RichText::new(u.remaining.to_string());
+                                    ui.label(if u.in_stock > 0 && u.remaining == 0 {
+                                        remaining.color(AMBER)
+                                    } else {
+                                        remaining
+                                    });
+                                    let order = egui::RichText::new(u.shortfall.to_string());
+                                    ui.label(if u.shortfall > 0 {
+                                        order.color(RED).strong()
+                                    } else {
+                                        order
+                                    });
+                                    if u.required > 0 {
+                                        ui.label(format!("{:.1}%", u.yield_percent()));
+                                    } else {
+                                        ui.label("-");
+                                    }
+                                    ui.end_row();
+                                }
+                                let total_required: u32 =
+                                    result.stock_usage.iter().map(|u| u.required).sum();
+                                let used: f64 =
+                                    result.stock_usage.iter().map(|u| u.used_area).sum();
+                                let sheet_area: f64 =
+                                    result.stock_usage.iter().map(|u| u.sheet_area).sum();
+                                ui.strong("Total");
+                                ui.label("");
+                                ui.strong(sum.stock_sheets_total.to_string());
+                                ui.strong(total_required.to_string());
+                                ui.strong(sum.stock_sheets_remaining.to_string());
+                                let to_order =
+                                    egui::RichText::new(sum.sheets_to_order.to_string()).strong();
+                                ui.label(if sum.sheets_to_order > 0 {
+                                    to_order.color(RED)
+                                } else {
+                                    to_order
+                                });
+                                if sheet_area > 0.0 {
+                                    ui.strong(format!("{:.1}%", 100.0 * used / sheet_area));
+                                } else {
+                                    ui.label("-");
+                                }
+                                ui.end_row();
+                            });
+                    });
 
-            // ---- Parts ----
-            egui::CollapsingHeader::new("Parts").default_open(sum.unplaced_units > 0).show(ui, |ui| {
-                egui::Grid::new("part_usage_grid").striped(true).show(ui, |ui| {
-                    for h in ["Part", "Required", "Placed", "Unplaced", ""] {
-                        ui.strong(h);
-                    }
-                    ui.end_row();
-                    for (idx, p) in result.part_usage.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            let color = egui::Color32::from_hex(COLOR_PALETTE[idx % COLOR_PALETTE.len()])
-                                .unwrap_or(egui::Color32::LIGHT_BLUE);
-                            let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                            ui.painter().rect_filled(r, 2.0, color);
-                            ui.label(&p.label);
-                        });
-                        ui.label(p.required.to_string());
-                        ui.label(p.placed.to_string());
-                        let unplaced = egui::RichText::new(p.unplaced.to_string());
-                        ui.label(if p.unplaced > 0 { unplaced.color(RED).strong() } else { unplaced });
-                        match (p.unplaced > 0, p.reason) {
-                            (true, Some(reason)) => ui.colored_label(RED, reason.label()),
-                            _ => ui.label(""),
-                        };
-                        ui.end_row();
-                    }
-                });
-            });
+                // ---- Parts ----
+                egui::CollapsingHeader::new("Parts")
+                    .default_open(sum.unplaced_units > 0)
+                    .show(ui, |ui| {
+                        egui::Grid::new("part_usage_grid")
+                            .striped(true)
+                            .show(ui, |ui| {
+                                for h in ["Part", "Required", "Placed", "Unplaced", ""] {
+                                    ui.strong(h);
+                                }
+                                ui.end_row();
+                                for (idx, p) in result.part_usage.iter().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        let color = egui::Color32::from_hex(
+                                            COLOR_PALETTE[idx % COLOR_PALETTE.len()],
+                                        )
+                                        .unwrap_or(egui::Color32::LIGHT_BLUE);
+                                        let (r, _) = ui.allocate_exact_size(
+                                            egui::vec2(10.0, 10.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        ui.painter().rect_filled(r, 2.0, color);
+                                        ui.label(&p.label);
+                                    });
+                                    ui.label(p.required.to_string());
+                                    ui.label(p.placed.to_string());
+                                    let unplaced = egui::RichText::new(p.unplaced.to_string());
+                                    ui.label(if p.unplaced > 0 {
+                                        unplaced.color(RED).strong()
+                                    } else {
+                                        unplaced
+                                    });
+                                    match (p.unplaced > 0, p.reason) {
+                                        (true, Some(reason)) => {
+                                            ui.colored_label(RED, reason.label())
+                                        }
+                                        _ => ui.label(""),
+                                    };
+                                    ui.end_row();
+                                }
+                            });
+                    });
 
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                do_csv = ui.button("Export CSV").clicked();
-                do_stock_csv = ui.button("Export Stock CSV").clicked();
-                do_svg = ui.button("Export SVG").clicked();
-                do_html = ui.button("Export HTML").clicked();
-                do_pdf = ui
-                    .add_enabled(self.busy_task.is_none(), egui::Button::new("Export PDF"))
-                    .on_hover_text("Branded print-ready report")
-                    .clicked();
-                do_xlsx = ui
-                    .add_enabled(self.busy_task.is_none(), egui::Button::new("Export Excel"))
-                    .on_hover_text("Styled .xlsx workbook")
-                    .clicked();
                 ui.separator();
-                let print_btn = egui::Button::new(egui::RichText::new("Print").strong())
-                    .fill(self.accent())
-                    .rounding(6.0);
-                do_print = ui
-                    .add_enabled(self.busy_task.is_none(), print_btn)
-                    .on_hover_text("Ctrl+P")
-                    .clicked();
+                ui.horizontal_wrapped(|ui| {
+                    do_csv = ui.button("Export CSV").clicked();
+                    do_stock_csv = ui.button("Export Stock CSV").clicked();
+                    do_svg = ui.button("Export SVG").clicked();
+                    do_html = ui.button("Export HTML").clicked();
+                    do_pdf = ui
+                        .add_enabled(self.busy_task.is_none(), egui::Button::new("Export PDF"))
+                        .on_hover_text("Branded print-ready report")
+                        .clicked();
+                    do_xlsx = ui
+                        .add_enabled(self.busy_task.is_none(), egui::Button::new("Export Excel"))
+                        .on_hover_text("Styled .xlsx workbook")
+                        .clicked();
+                    ui.separator();
+                    let print_btn = egui::Button::new(egui::RichText::new("Print").strong())
+                        .fill(self.accent())
+                        .rounding(6.0);
+                    do_print = ui
+                        .add_enabled(self.busy_task.is_none(), print_btn)
+                        .on_hover_text("Ctrl+P")
+                        .clicked();
+                });
             });
-        });
 
         self.calculation_result = Some(result);
         if do_recalc {
@@ -2161,7 +2403,12 @@ impl MaterialCutApp {
 // ---------------------------------------------------------------- canvas
 
 impl MaterialCutApp {
-    fn dashed_rect(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32, stroke_width: f32) {
+    fn dashed_rect(
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        color: egui::Color32,
+        stroke_width: f32,
+    ) {
         let dash = 5.0;
         let gap = 3.0;
         let stroke = egui::Stroke::new(stroke_width, color);
@@ -2186,7 +2433,12 @@ impl MaterialCutApp {
         }
     }
 
-    fn arrow_head(painter: &egui::Painter, tip: egui::Pos2, along: egui::Vec2, color: egui::Color32) {
+    fn arrow_head(
+        painter: &egui::Painter,
+        tip: egui::Pos2,
+        along: egui::Vec2,
+        color: egui::Color32,
+    ) {
         let size = 6.0;
         let half = 2.2;
         let perp = egui::Vec2::new(-along.y, along.x);
@@ -2198,16 +2450,32 @@ impl MaterialCutApp {
         ));
     }
 
-    fn dim_label(painter: &egui::Painter, center: egui::Pos2, text: &str, color: egui::Color32, bg: egui::Color32) -> f32 {
+    fn dim_label(
+        painter: &egui::Painter,
+        center: egui::Pos2,
+        text: &str,
+        color: egui::Color32,
+        bg: egui::Color32,
+    ) -> f32 {
         let width = text.chars().count() as f32 * 5.8 + 6.0;
-        painter.rect_filled(egui::Rect::from_center_size(center, egui::Vec2::new(width, 13.0)), 2.0, bg);
-        painter.text(center, egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(10.5), color);
+        painter.rect_filled(
+            egui::Rect::from_center_size(center, egui::Vec2::new(width, 13.0)),
+            2.0,
+            bg,
+        );
+        painter.text(
+            center,
+            egui::Align2::CENTER_CENTER,
+            text,
+            egui::FontId::proportional(10.5),
+            color,
+        );
         width
     }
 
-// Eight geometric arguments, each used exactly once and named at the call site;
-// a parameter struct would add a layer without making the drawing clearer.
-#[allow(clippy::too_many_arguments)]
+    // Eight geometric arguments, each used exactly once and named at the call site;
+    // a parameter struct would add a layer without making the drawing clearer.
+    #[allow(clippy::too_many_arguments)]
     fn dimension_line(
         painter: &egui::Painter,
         a: egui::Pos2,
@@ -2272,7 +2540,8 @@ impl MaterialCutApp {
             egui::Vec2::new(alloc_w, alloc_h),
             egui::Sense::click_and_drag(),
         );
-        let response = response.on_hover_text("Scroll to zoom - right-drag to pan - double-click to reset");
+        let response =
+            response.on_hover_text("Scroll to zoom - right-drag to pan - double-click to reset");
 
         let center_x = response.rect.min.x + 70.0 + self.canvas_offset.x;
         let center_y = response.rect.min.y + 28.0 + self.canvas_offset.y;
@@ -2349,10 +2618,14 @@ impl MaterialCutApp {
         );
 
         for cut in sheet.placed_cuts.iter() {
-            let color = egui::Color32::from_hex(COLOR_PALETTE[cut.color_index % COLOR_PALETTE.len()])
-                .unwrap_or(egui::Color32::LIGHT_BLUE);
+            let color =
+                egui::Color32::from_hex(COLOR_PALETTE[cut.color_index % COLOR_PALETTE.len()])
+                    .unwrap_or(egui::Color32::LIGHT_BLUE);
             let rect = egui::Rect::from_min_size(
-                egui::Pos2::new(center_x + cut.x as f32 * scale, center_y + cut.y as f32 * scale),
+                egui::Pos2::new(
+                    center_x + cut.x as f32 * scale,
+                    center_y + cut.y as f32 * scale,
+                ),
                 egui::Vec2::new(cut.width as f32 * scale, cut.height as f32 * scale),
             );
             painter.rect_filled(rect, 2.0, color);
@@ -2362,7 +2635,13 @@ impl MaterialCutApp {
             let bh = rect.height();
             let ink = egui::Color32::from_gray(30);
             if bw >= 110.0 && bh >= 70.0 {
-                painter.text(rect.center(), egui::Align2::CENTER_CENTER, &cut.label, egui::FontId::default(), INK);
+                painter.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    &cut.label,
+                    egui::FontId::default(),
+                    INK,
+                );
                 let w_text = self.fmt_dim(cut.width);
                 let h_text = self.fmt_dim(cut.height);
                 Self::dimension_line(
@@ -2382,11 +2661,24 @@ impl MaterialCutApp {
                 if h_bottom - h_top > 16.0 {
                     let line_x = rect.left() + 9.0;
                     painter.line_segment(
-                        [egui::Pos2::new(line_x, h_top), egui::Pos2::new(line_x, h_bottom)],
+                        [
+                            egui::Pos2::new(line_x, h_top),
+                            egui::Pos2::new(line_x, h_bottom),
+                        ],
                         egui::Stroke::new(1.0_f32, ink),
                     );
-                    Self::arrow_head(&painter, egui::Pos2::new(line_x, h_top), egui::Vec2::new(0.0, 1.0), ink);
-                    Self::arrow_head(&painter, egui::Pos2::new(line_x, h_bottom), egui::Vec2::new(0.0, -1.0), ink);
+                    Self::arrow_head(
+                        &painter,
+                        egui::Pos2::new(line_x, h_top),
+                        egui::Vec2::new(0.0, 1.0),
+                        ink,
+                    );
+                    Self::arrow_head(
+                        &painter,
+                        egui::Pos2::new(line_x, h_bottom),
+                        egui::Vec2::new(0.0, -1.0),
+                        ink,
+                    );
                     Self::dim_label(
                         &painter,
                         egui::Pos2::new(rect.left() + h_cx, (h_top + h_bottom) / 2.0),
@@ -2397,23 +2689,54 @@ impl MaterialCutApp {
                 }
             } else if bw > 42.0 && bh > 24.0 {
                 if bh > 40.0 {
-                    painter.text(rect.center() - egui::Vec2::new(0.0, 9.0), egui::Align2::CENTER_CENTER, &cut.label, egui::FontId::default(), INK);
-                    painter.text(rect.center() + egui::Vec2::new(0.0, 9.0), egui::Align2::CENTER_CENTER, &dims, egui::FontId::proportional(10.0), egui::Color32::from_gray(40));
+                    painter.text(
+                        rect.center() - egui::Vec2::new(0.0, 9.0),
+                        egui::Align2::CENTER_CENTER,
+                        &cut.label,
+                        egui::FontId::default(),
+                        INK,
+                    );
+                    painter.text(
+                        rect.center() + egui::Vec2::new(0.0, 9.0),
+                        egui::Align2::CENTER_CENTER,
+                        &dims,
+                        egui::FontId::proportional(10.0),
+                        egui::Color32::from_gray(40),
+                    );
                 } else {
-                    painter.text(rect.center(), egui::Align2::CENTER_CENTER, &dims, egui::FontId::proportional(10.0), INK);
+                    painter.text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        &dims,
+                        egui::FontId::proportional(10.0),
+                        INK,
+                    );
                 }
             }
         }
 
         for rect in &sheet.waste_rects {
             let r = egui::Rect::from_min_size(
-                egui::Pos2::new(center_x + rect.x as f32 * scale, center_y + rect.y as f32 * scale),
+                egui::Pos2::new(
+                    center_x + rect.x as f32 * scale,
+                    center_y + rect.y as f32 * scale,
+                ),
                 egui::Vec2::new(rect.width as f32 * scale, rect.height as f32 * scale),
             );
-            painter.rect_filled(r, 0.0, egui::Color32::from_rgba_unmultiplied(194, 34, 58, 26));
+            painter.rect_filled(
+                r,
+                0.0,
+                egui::Color32::from_rgba_unmultiplied(194, 34, 58, 26),
+            );
             Self::dashed_rect(&painter, r, CRIMSON, 1.0);
             if r.width() > 30.0 && r.height() > 15.0 {
-                painter.text(r.center(), egui::Align2::CENTER_CENTER, "WASTE", egui::FontId::proportional(9.0), CRIMSON_DEEP);
+                painter.text(
+                    r.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "WASTE",
+                    egui::FontId::proportional(9.0),
+                    CRIMSON_DEEP,
+                );
             }
             if r.width() > 52.0 && r.height() > 30.0 {
                 painter.text(
@@ -2428,13 +2751,22 @@ impl MaterialCutApp {
 
         for rect in &sheet.offcut_rects {
             let r = egui::Rect::from_min_size(
-                egui::Pos2::new(center_x + rect.x as f32 * scale, center_y + rect.y as f32 * scale),
+                egui::Pos2::new(
+                    center_x + rect.x as f32 * scale,
+                    center_y + rect.y as f32 * scale,
+                ),
                 egui::Vec2::new(rect.width as f32 * scale, rect.height as f32 * scale),
             );
             painter.rect_filled(r, 0.0, egui::Color32::from_rgb(204, 255, 204));
             painter.rect_stroke(r, 0.0, egui::Stroke::new(1.0_f32, GREEN));
             if r.width() > 30.0 && r.height() > 15.0 {
-                painter.text(r.center() - egui::Vec2::new(0.0, 8.0), egui::Align2::CENTER_CENTER, "OFFCUT", egui::FontId::proportional(10.0), egui::Color32::from_rgb(0, 100, 0));
+                painter.text(
+                    r.center() - egui::Vec2::new(0.0, 8.0),
+                    egui::Align2::CENTER_CENTER,
+                    "OFFCUT",
+                    egui::FontId::proportional(10.0),
+                    egui::Color32::from_rgb(0, 100, 0),
+                );
             }
             if r.width() > 58.0 && r.height() > 30.0 {
                 painter.text(
@@ -2459,17 +2791,33 @@ impl MaterialCutApp {
             egui::FontId::proportional(10.0),
             STEEL,
         );
-        let waste_dims: Vec<String> = sheet.waste_rects.iter().map(|r| format!("{}x{}", self.fmt_dim(r.width), self.fmt_dim(r.height))).collect();
-        let offcut_dims: Vec<String> = sheet.offcut_rects.iter().map(|r| format!("{}x{}", self.fmt_dim(r.width), self.fmt_dim(r.height))).collect();
+        let waste_dims: Vec<String> = sheet
+            .waste_rects
+            .iter()
+            .map(|r| format!("{}x{}", self.fmt_dim(r.width), self.fmt_dim(r.height)))
+            .collect();
+        let offcut_dims: Vec<String> = sheet
+            .offcut_rects
+            .iter()
+            .map(|r| format!("{}x{}", self.fmt_dim(r.width), self.fmt_dim(r.height)))
+            .collect();
         painter.text(
             egui::Pos2::new(center_x, legend_y + 14.0),
             egui::Align2::LEFT_TOP,
             format!(
                 "Waste ({}): {}   |   Offcuts ({}): {}",
                 waste_dims.len(),
-                if waste_dims.is_empty() { "-".to_string() } else { waste_dims.join(", ") },
+                if waste_dims.is_empty() {
+                    "-".to_string()
+                } else {
+                    waste_dims.join(", ")
+                },
                 offcut_dims.len(),
-                if offcut_dims.is_empty() { "-".to_string() } else { offcut_dims.join(", ") },
+                if offcut_dims.is_empty() {
+                    "-".to_string()
+                } else {
+                    offcut_dims.join(", ")
+                },
             ),
             egui::FontId::proportional(10.0),
             STEEL,
@@ -2498,27 +2846,49 @@ impl MaterialCutApp {
         ui.separator();
         ui.label("Theme:");
         ui.horizontal(|ui| {
-            if ui.selectable_label(self.theme == ThemeMode::Dark, "Dark").clicked() {
+            if ui
+                .selectable_label(self.theme == ThemeMode::Dark, "Dark")
+                .clicked()
+            {
                 self.theme = ThemeMode::Dark;
             }
-            if ui.selectable_label(self.theme == ThemeMode::Light, "Light").clicked() {
+            if ui
+                .selectable_label(self.theme == ThemeMode::Light, "Light")
+                .clicked()
+            {
                 self.theme = ThemeMode::Light;
             }
         });
         ui.separator();
         ui.label("Unit system:");
         ui.horizontal(|ui| {
-            if ui.selectable_label(self.project.unit_system == UnitSystem::Metric, "Metric (mm)").clicked() {
+            if ui
+                .selectable_label(
+                    self.project.unit_system == UnitSystem::Metric,
+                    "Metric (mm)",
+                )
+                .clicked()
+            {
                 self.set_unit_system(UnitSystem::Metric);
             }
-            if ui.selectable_label(self.project.unit_system == UnitSystem::Imperial, "Imperial (in)").clicked() {
+            if ui
+                .selectable_label(
+                    self.project.unit_system == UnitSystem::Imperial,
+                    "Imperial (in)",
+                )
+                .clicked()
+            {
                 self.set_unit_system(UnitSystem::Imperial);
             }
         });
         ui.separator();
         ui.checkbox(&mut self.auto_calculate, "Auto-calculate on change");
         ui.separator();
-        ui.label(egui::RichText::new("Keyboard shortcuts").strong().size(13.0));
+        ui.label(
+            egui::RichText::new("Keyboard shortcuts")
+                .strong()
+                .size(13.0),
+        );
         egui::Grid::new("shortcut_grid")
             .num_columns(2)
             .spacing([16.0, 4.0])
@@ -2554,7 +2924,11 @@ impl MaterialCutApp {
     fn export_csv(&mut self) {
         self.ensure_calculated();
         let result = self.calculation_result.as_ref().unwrap();
-        if let Some(path) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name("cut_list.csv").save_file() {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("CSV", &["csv"])
+            .set_file_name("cut_list.csv")
+            .save_file()
+        {
             match export_cut_list_csv(result, &path) {
                 Ok(()) => self.set_status(format!("Exported CSV: {}", path.display())),
                 Err(e) => self.set_error(format!("CSV export error: {}", e)),
@@ -2565,7 +2939,11 @@ impl MaterialCutApp {
     fn export_stock_csv(&mut self) {
         self.ensure_calculated();
         let result = self.calculation_result.as_ref().unwrap();
-        if let Some(path) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name("stock_summary.csv").save_file() {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("CSV", &["csv"])
+            .set_file_name("stock_summary.csv")
+            .save_file()
+        {
             match export_stock_summary_csv(result, &path) {
                 Ok(()) => self.set_status(format!("Exported stock summary: {}", path.display())),
                 Err(e) => self.set_error(format!("CSV export error: {}", e)),
@@ -2576,7 +2954,11 @@ impl MaterialCutApp {
     fn export_svg(&mut self) {
         self.ensure_calculated();
         let result = self.calculation_result.as_ref().unwrap();
-        if let Some(path) = rfd::FileDialog::new().add_filter("SVG", &["svg"]).set_file_name("layout.svg").save_file() {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("SVG", &["svg"])
+            .set_file_name("layout.svg")
+            .save_file()
+        {
             match export_layout_svg(result, self.project.unit_system.label(), &path) {
                 Ok(()) => self.set_status(format!("Exported SVG: {}", path.display())),
                 Err(e) => self.set_error(format!("SVG export error: {}", e)),
@@ -2587,7 +2969,11 @@ impl MaterialCutApp {
     fn export_html(&mut self) {
         self.ensure_calculated();
         let result = self.calculation_result.as_ref().unwrap();
-        if let Some(path) = rfd::FileDialog::new().add_filter("HTML", &["html"]).set_file_name("report.html").save_file() {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("HTML", &["html"])
+            .set_file_name("report.html")
+            .save_file()
+        {
             match export_report_html(result, &self.project, &path) {
                 Ok(()) => self.set_status(format!("Exported HTML: {}", path.display())),
                 Err(e) => self.set_error(format!("HTML export error: {}", e)),
@@ -2598,7 +2984,11 @@ impl MaterialCutApp {
     fn export_pdf(&mut self) {
         self.ensure_calculated();
         let result = self.calculation_result.as_ref().unwrap();
-        if let Some(path) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name("cut_report.pdf").save_file() {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("PDF", &["pdf"])
+            .set_file_name("cut_report.pdf")
+            .save_file()
+        {
             let result = result.clone();
             let project = self.project.clone();
             self.run_background("Generating PDF report…", move || {
@@ -2612,7 +3002,11 @@ impl MaterialCutApp {
     fn export_excel(&mut self) {
         self.ensure_calculated();
         let result = self.calculation_result.as_ref().unwrap();
-        if let Some(path) = rfd::FileDialog::new().add_filter("Excel Workbook", &["xlsx"]).set_file_name("cut_report.xlsx").save_file() {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Excel Workbook", &["xlsx"])
+            .set_file_name("cut_report.xlsx")
+            .save_file()
+        {
             let result = result.clone();
             let project = self.project.clone();
             self.run_background("Generating Excel workbook…", move || {
@@ -2700,7 +3094,10 @@ mod tests {
         assert_eq!(h.undo.len(), 1);
 
         let restored = h.undo(&project_with_qty(4)).expect("one step back");
-        assert_eq!(restored.stock[0].qty_available, 1, "back to before the burst");
+        assert_eq!(
+            restored.stock[0].qty_available, 1,
+            "back to before the burst"
+        );
     }
 
     #[test]
@@ -2725,7 +3122,11 @@ mod tests {
         for i in 0..(MAX_STEPS + 25) {
             record_separately(&mut h, project_with_qty(i as u32));
         }
-        assert_eq!(h.undo.len(), MAX_STEPS, "old steps are dropped, not accumulated");
+        assert_eq!(
+            h.undo.len(),
+            MAX_STEPS,
+            "old steps are dropped, not accumulated"
+        );
     }
 
     #[test]
@@ -2742,7 +3143,10 @@ mod tests {
         assert!(app.project_dirty, "the edit is a real change");
 
         app.undo();
-        assert!(!app.project_dirty, "back at the saved state, so nothing to save");
+        assert!(
+            !app.project_dirty,
+            "back at the saved state, so nothing to save"
+        );
         assert_eq!(app.project.stock[0].qty_available, 1);
     }
 
@@ -2769,7 +3173,10 @@ mod tests {
             app.end_edit_frame();
         });
 
-        assert!(app.history.can_undo(), "the click should have captured the prior state");
+        assert!(
+            app.history.can_undo(),
+            "the click should have captured the prior state"
+        );
         app.undo();
         assert_eq!(app.project.stock[0].qty_available, 1);
     }

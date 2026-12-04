@@ -87,7 +87,9 @@ pub fn encode(project: &Project, result: Option<&CalculationResult>) -> Result<V
     let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
     z.write_all(ron_text.as_bytes())
         .map_err(|e| format!("Compression error: {}", e))?;
-    let proj = z.finish().map_err(|e| format!("Compression error: {}", e))?;
+    let proj = z
+        .finish()
+        .map_err(|e| format!("Compression error: {}", e))?;
 
     let meta = PreviewMeta {
         app_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -98,7 +100,8 @@ pub fn encode(project: &Project, result: Option<&CalculationResult>) -> Result<V
         sheets: result.map_or(0, |r| r.sheets.len() as u32),
         waste_percent: result.map(|r| r.summary.total_waste_percent),
     };
-    let meta_text = ron::ser::to_string(&meta).map_err(|e| format!("Serialization error: {}", e))?;
+    let meta_text =
+        ron::ser::to_string(&meta).map_err(|e| format!("Serialization error: {}", e))?;
 
     let (w, h, rgba) = render_thumbnail(project, result);
     let png = encode_png(w, h, &rgba)?;
@@ -139,8 +142,12 @@ fn sections(bytes: &[u8]) -> Result<Vec<Section<'_>>, String> {
             return Err("File is truncated".to_string());
         }
         let tag = [bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]];
-        let len = u32::from_le_bytes([bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]])
-            as usize;
+        let len = u32::from_le_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]) as usize;
         pos += 8;
         if len > MAX_SECTION || bytes.len() - pos < len + 4 {
             return Err("File is truncated or corrupt".to_string());
@@ -193,7 +200,10 @@ pub fn decode_preview(bytes: &[u8]) -> Result<Preview, String> {
         .iter()
         .find(|(t, _)| *t == TAG_THMB)
         .map(|(_, p)| p.to_vec());
-    Ok(Preview { meta, thumbnail_png })
+    Ok(Preview {
+        meta,
+        thumbnail_png,
+    })
 }
 
 // ---------------------------------------------------------------- PNG
@@ -204,7 +214,9 @@ fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
         let mut enc = png::Encoder::new(&mut out, w, h);
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);
-        let mut writer = enc.write_header().map_err(|e| format!("PNG error: {}", e))?;
+        let mut writer = enc
+            .write_header()
+            .map_err(|e| format!("PNG error: {}", e))?;
         writer
             .write_image_data(rgba)
             .map_err(|e| format!("PNG error: {}", e))?;
@@ -259,7 +271,11 @@ impl Canvas {
         for _ in 0..(w * h) {
             px.extend_from_slice(&[bg[0], bg[1], bg[2], 255]);
         }
-        Self { w: w as usize, h: h as usize, px }
+        Self {
+            w: w as usize,
+            h: h as usize,
+            px,
+        }
     }
 
     fn put(&mut self, x: usize, y: usize, c: [u8; 3]) {
@@ -283,7 +299,10 @@ impl Canvas {
 
     fn stroke_rect(&mut self, x0: f64, y0: f64, x1: f64, y1: f64, c: [u8; 3]) {
         let (xa, ya) = (x0.round() as usize, y0.round() as usize);
-        let (xb, yb) = ((x1.round() as usize).max(xa + 1), (y1.round() as usize).max(ya + 1));
+        let (xb, yb) = (
+            (x1.round() as usize).max(xa + 1),
+            (y1.round() as usize).max(ya + 1),
+        );
         for x in xa..xb {
             self.put(x, ya, c);
             self.put(x, yb - 1, c);
@@ -340,7 +359,11 @@ pub fn render_thumbnail(
             let off = dw * (0.2 + 0.18 * k as f64);
             let mut t = 0.0;
             while t < dh.min(off) {
-                cv.put((ox + off - t) as usize, (oy + t) as usize, [0xEE, 0xF6, 0xFA]);
+                cv.put(
+                    (ox + off - t) as usize,
+                    (oy + t) as usize,
+                    [0xEE, 0xF6, 0xFA],
+                );
                 t += 1.0;
             }
         }
@@ -392,7 +415,10 @@ mod tests {
         assert_eq!((w, h), (THUMB_W, THUMB_H));
         assert_eq!(px.len(), (w * h * 4) as usize);
         let first = &px[0..4];
-        assert!(px.chunks(4).any(|c| c != first), "thumbnail must not be a flat colour");
+        assert!(
+            px.chunks(4).any(|c| c != first),
+            "thumbnail must not be a flat colour"
+        );
         // A cut colour from the palette must appear
         assert!(px.chunks(4).any(|c| c[..3] == PALETTE[0]));
     }

@@ -152,13 +152,22 @@ pub fn load_project(path: &Path) -> Result<LoadedProject, String> {
     let bytes = fs::read(path).map_err(|e| format!("File read error: {}", e))?;
     if crate::hgb::is_hgb(&bytes) {
         let d = crate::hgb::decode(&bytes)?;
-        return Ok(LoadedProject { project: d.project, migrated: d.migrated, legacy_ron: false });
+        return Ok(LoadedProject {
+            project: d.project,
+            migrated: d.migrated,
+            legacy_ron: false,
+        });
     }
-    let text = String::from_utf8(bytes).map_err(|_| "Not a Material Cut project file".to_string())?;
+    let text =
+        String::from_utf8(bytes).map_err(|_| "Not a Material Cut project file".to_string())?;
     let mut project: Project =
         ron::de::from_str(&text).map_err(|e| format!("Deserialization error: {}", e))?;
     let migrated = project.migrate();
-    Ok(LoadedProject { project, migrated, legacy_ron: true })
+    Ok(LoadedProject {
+        project,
+        migrated,
+        legacy_ron: true,
+    })
 }
 
 /// Read only the summary and thumbnail of an `.hgb` file (for the recent gallery).
@@ -204,8 +213,16 @@ pub fn export_cut_list_csv(result: &CalculationResult, path: &Path) -> Result<()
         csv::Writer::from_path(path).map_err(|e| format!("CSV writer error: {}", e))?;
     writer
         .write_record([
-            "Sheet", "Sheet No", "Stock Unit", "To Order", "Part Label", "X", "Y",
-            "Width", "Length", "Area",
+            "Sheet",
+            "Sheet No",
+            "Stock Unit",
+            "To Order",
+            "Part Label",
+            "X",
+            "Y",
+            "Width",
+            "Length",
+            "Area",
         ])
         .map_err(|e| format!("CSV header error: {}", e))?;
     for sheet in &result.sheets {
@@ -226,7 +243,9 @@ pub fn export_cut_list_csv(result: &CalculationResult, path: &Path) -> Result<()
                 .map_err(|e| format!("CSV write error: {}", e))?;
         }
     }
-    writer.flush().map_err(|e| format!("CSV flush error: {}", e))?;
+    writer
+        .flush()
+        .map_err(|e| format!("CSV flush error: {}", e))?;
     Ok(())
 }
 
@@ -235,7 +254,13 @@ pub fn export_stock_summary_csv(result: &CalculationResult, path: &Path) -> Resu
         csv::Writer::from_path(path).map_err(|e| format!("CSV writer error: {}", e))?;
     writer
         .write_record([
-            "Sheet No", "Width", "Length", "In Stock", "Required", "Remaining", "To Order",
+            "Sheet No",
+            "Width",
+            "Length",
+            "In Stock",
+            "Required",
+            "Remaining",
+            "To Order",
             "Yield %",
         ])
         .map_err(|e| format!("CSV header error: {}", e))?;
@@ -260,13 +285,20 @@ pub fn export_stock_summary_csv(result: &CalculationResult, path: &Path) -> Resu
             String::new(),
             String::new(),
             sm.stock_sheets_total.to_string(),
-            result.stock_usage.iter().map(|u| u.required).sum::<u32>().to_string(),
+            result
+                .stock_usage
+                .iter()
+                .map(|u| u.required)
+                .sum::<u32>()
+                .to_string(),
             sm.stock_sheets_remaining.to_string(),
             sm.sheets_to_order.to_string(),
             String::new(),
         ])
         .map_err(|e| format!("CSV write error: {}", e))?;
-    writer.flush().map_err(|e| format!("CSV flush error: {}", e))?;
+    writer
+        .flush()
+        .map_err(|e| format!("CSV flush error: {}", e))?;
     Ok(())
 }
 
@@ -280,7 +312,11 @@ pub fn export_layout_svg(
     let colors = [
         "#CBBEEB", "#FFDFBA", "#FFFFBA", "#C7CEEA", "#E2D5F1", "#BAE1FF", "#D0C4DF", "#F2C6E7",
     ];
-    let max_w = result.sheets.iter().map(|s| s.sheet_width).fold(1.0f64, f64::max);
+    let max_w = result
+        .sheets
+        .iter()
+        .map(|s| s.sheet_width)
+        .fold(1.0f64, f64::max);
     let base = (max_w / 120.0).max(10.0);
     let margin_l = base * 6.0;
     let top_h = base * 5.4;
@@ -313,7 +349,12 @@ pub fn export_layout_svg(
     let ext_line = |x1: f64, y1: f64, x2: f64, y2: f64| -> String {
         format!(
             r#"<line x1="{}" y1="{}" x2="{}" y2="{}" stroke="{}" stroke-width="{}"/>"#,
-            x1, y1, x2, y2, dim_color, dim_stroke * 0.7
+            x1,
+            y1,
+            x2,
+            y2,
+            dim_color,
+            dim_stroke * 0.7
         )
     };
     let mut y_off = 0.0;
@@ -338,7 +379,10 @@ pub fn export_layout_svg(
             esc(unit),
             order_note
         ));
-        svg.push_str(&format!(r#"<g transform="translate({},{})">"#, margin_l, top_h));
+        svg.push_str(&format!(
+            r#"<g transform="translate({},{})">"#,
+            margin_l, top_h
+        ));
         svg.push_str(&ext_line(0.0, -base * 0.4, 0.0, -base * 2.4));
         svg.push_str(&ext_line(sw, -base * 0.4, sw, -base * 2.4));
         svg.push_str(&dim_line(0.0, -base * 2.0, sw, -base * 2.0));
@@ -366,7 +410,8 @@ pub fn export_layout_svg(
             ));
             let halo = format!(
                 r#"stroke="{}" stroke-width="{}" paint-order="stroke" stroke-linejoin="round""#,
-                color, base * 0.35
+                color,
+                base * 0.35
             );
             if cut.width >= base * 14.0 && cut.height >= base * 9.0 {
                 svg.push_str(&format!(
@@ -377,14 +422,24 @@ pub fn export_layout_svg(
                     esc(&cut.label)
                 ));
                 let wy = cut.y + base * 1.3;
-                svg.push_str(&dim_line(cut.x + base * 1.8, wy, cut.x + cut.width - base * 0.6, wy));
+                svg.push_str(&dim_line(
+                    cut.x + base * 1.8,
+                    wy,
+                    cut.x + cut.width - base * 0.6,
+                    wy,
+                ));
                 svg.push_str(&format!(
                     r#"<text x="{}" y="{}" font-family="Arial" font-size="{}" text-anchor="middle" fill="{}" {}>{}</text>"#,
                     cut.x + (cut.width + base * 1.2) / 2.0, wy + fs * 0.33, fs, dim_color, halo,
                     fmt_len(cut.width)
                 ));
                 let hx = cut.x + base * 1.3;
-                svg.push_str(&dim_line(hx, cut.y + base * 2.6, hx, cut.y + cut.height - base * 0.6));
+                svg.push_str(&dim_line(
+                    hx,
+                    cut.y + base * 2.6,
+                    hx,
+                    cut.y + cut.height - base * 0.6,
+                ));
                 svg.push_str(&format!(
                     r#"<text transform="translate({},{}) rotate(-90)" font-family="Arial" font-size="{}" text-anchor="middle" fill="{}" {}>{}</text>"#,
                     hx + fs * 0.33, cut.y + (cut.height + base * 2.0) / 2.0, fs, dim_color, halo,
@@ -459,7 +514,9 @@ pub fn export_report_html(
     html.push_str("<title>HighBlossom PTY (Ltd) - Cut Report</title>\n");
     html.push_str("<style>\n");
     html.push_str("body { font-family: Arial, sans-serif; margin: 24px; color: #17181C; }\n");
-    html.push_str(".brand { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }\n");
+    html.push_str(
+        ".brand { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }\n",
+    );
     html.push_str(".brand-name { font-weight: 700; letter-spacing: 4px; font-size: 20px; }\n");
     html.push_str(".brand-sub { color: #7C8AA0; font-size: 12px; letter-spacing: 1px; }\n");
     html.push_str("h1 { color: #17181C; font-size: 22px; }\n");
@@ -486,19 +543,35 @@ pub fn export_report_html(
     html.push_str("<h2>Project Settings</h2>\n<ul>\n");
     html.push_str(&format!("<li>Unit System: {:?}</li>\n", unit));
     html.push_str(&format!("<li>Kerf: {:.1} {}</li>\n", project.kerf, u));
-    html.push_str(&format!("<li>Min Offcut Size: {:.1} {}</li>\n", project.min_offcut_size, u));
+    html.push_str(&format!(
+        "<li>Min Offcut Size: {:.1} {}</li>\n",
+        project.min_offcut_size, u
+    ));
     html.push_str(&format!(
         "<li>Sheet choice: {} | Extra sheets allowed: {}</li>\n",
         project.sheet_policy.label(),
-        if project.allow_extra_sheets { "yes" } else { "no" }
+        if project.allow_extra_sheets {
+            "yes"
+        } else {
+            "no"
+        }
     ));
     html.push_str("</ul>\n");
 
     html.push_str("<h2>Summary</h2>\n<div class=\"summary\">\n<table>\n");
     html.push_str("<tr><th>Metric</th><th>Value</th></tr>\n");
-    html.push_str(&format!("<tr><td>Sheets Needed</td><td>{}</td></tr>\n", result.summary.sheets_needed));
-    html.push_str(&format!("<tr><td>From Stock</td><td>{}</td></tr>\n", result.summary.sheets_from_stock));
-    html.push_str(&format!("<tr><td>To Order</td><td>{}</td></tr>\n", result.summary.sheets_to_order));
+    html.push_str(&format!(
+        "<tr><td>Sheets Needed</td><td>{}</td></tr>\n",
+        result.summary.sheets_needed
+    ));
+    html.push_str(&format!(
+        "<tr><td>From Stock</td><td>{}</td></tr>\n",
+        result.summary.sheets_from_stock
+    ));
+    html.push_str(&format!(
+        "<tr><td>To Order</td><td>{}</td></tr>\n",
+        result.summary.sheets_to_order
+    ));
     html.push_str(&format!(
         "<tr><td>Sheets In Stock (all)</td><td>{} ({})</td></tr>\n",
         result.summary.stock_sheets_total,
@@ -509,12 +582,30 @@ pub fn export_report_html(
         result.summary.stock_sheets_remaining,
         fmt_area(result.summary.stock_area_remaining, unit)
     ));
-    html.push_str(&format!("<tr><td>Unplaced Pieces</td><td>{}</td></tr>\n", result.summary.unplaced_units));
-    html.push_str(&format!("<tr><td>Total Waste</td><td>{:.1}%</td></tr>\n", result.summary.total_waste_percent));
-    html.push_str(&format!("<tr><td>Used Area</td><td>{}</td></tr>\n", fmt_area(result.summary.used_area, unit)));
-    html.push_str(&format!("<tr><td>Waste Area</td><td>{}</td></tr>\n", fmt_area(result.summary.waste_area, unit)));
-    html.push_str(&format!("<tr><td>Reusable Offcut</td><td>{}</td></tr>\n", fmt_area(result.summary.offcut_area, unit)));
-    html.push_str(&format!("<tr><td>Calculation Time</td><td>{} ms</td></tr>\n", result.calculation_time_ms));
+    html.push_str(&format!(
+        "<tr><td>Unplaced Pieces</td><td>{}</td></tr>\n",
+        result.summary.unplaced_units
+    ));
+    html.push_str(&format!(
+        "<tr><td>Total Waste</td><td>{:.1}%</td></tr>\n",
+        result.summary.total_waste_percent
+    ));
+    html.push_str(&format!(
+        "<tr><td>Used Area</td><td>{}</td></tr>\n",
+        fmt_area(result.summary.used_area, unit)
+    ));
+    html.push_str(&format!(
+        "<tr><td>Waste Area</td><td>{}</td></tr>\n",
+        fmt_area(result.summary.waste_area, unit)
+    ));
+    html.push_str(&format!(
+        "<tr><td>Reusable Offcut</td><td>{}</td></tr>\n",
+        fmt_area(result.summary.offcut_area, unit)
+    ));
+    html.push_str(&format!(
+        "<tr><td>Calculation Time</td><td>{} ms</td></tr>\n",
+        result.calculation_time_ms
+    ));
     html.push_str("</table>\n</div>\n");
 
     html.push_str("<h2>Stock Usage</h2>\n<table>\n");
@@ -554,12 +645,21 @@ pub fn export_report_html(
     html.push_str("</table>\n");
 
     html.push_str("<h2>Parts</h2>\n<table>\n");
-    html.push_str("<tr><th>Part</th><th>Required</th><th>Placed</th><th>Unplaced</th><th>Reason</th></tr>\n");
+    html.push_str(
+        "<tr><th>Part</th><th>Required</th><th>Placed</th><th>Unplaced</th><th>Reason</th></tr>\n",
+    );
     for p in &result.part_usage {
         html.push_str(&format!(
             "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td class=\"warn\">{}</td></tr>\n",
-            esc(&p.label), p.required, p.placed, p.unplaced,
-            if p.unplaced > 0 { p.reason.map(|r| r.label()).unwrap_or("") } else { "" }
+            esc(&p.label),
+            p.required,
+            p.placed,
+            p.unplaced,
+            if p.unplaced > 0 {
+                p.reason.map(|r| r.label()).unwrap_or("")
+            } else {
+                ""
+            }
         ));
     }
     html.push_str("</table>\n");
@@ -569,9 +669,17 @@ pub fn export_report_html(
         html.push_str("<div class=\"sheet\">\n");
         html.push_str(&format!(
             "<h3>Sheet #{} - {} #{} ({:.1} x {:.1} {}){}</h3>\n",
-            sheet.sheet_index + 1, esc(&sheet.sheet_no), sheet.line_unit_no,
-            sheet.sheet_width, sheet.sheet_height, u,
-            if sheet.from_order { " <span class=\"warn\">TO ORDER</span>" } else { "" }
+            sheet.sheet_index + 1,
+            esc(&sheet.sheet_no),
+            sheet.line_unit_no,
+            sheet.sheet_width,
+            sheet.sheet_height,
+            u,
+            if sheet.from_order {
+                " <span class=\"warn\">TO ORDER</span>"
+            } else {
+                ""
+            }
         ));
         html.push_str("<table>\n");
         html.push_str("<tr><th>Part Label</th><th>X</th><th>Y</th><th>Width</th><th>Length</th><th>Area</th></tr>\n");
@@ -629,15 +737,21 @@ fn pdf_fit(text: &str, max_mm: f64, size: f64) -> String {
 
 impl Pdf {
     fn new(title: &str) -> Result<Self, String> {
-        let (doc, page, layer) =
-            printpdf::PdfDocument::new(title, mm(PW), mm(PH), "Layer 1");
+        let (doc, page, layer) = printpdf::PdfDocument::new(title, mm(PW), mm(PH), "Layer 1");
         let font = doc
             .add_builtin_font(printpdf::BuiltinFont::Helvetica)
             .map_err(|e| format!("PDF font error: {}", e))?;
         let bold = doc
             .add_builtin_font(printpdf::BuiltinFont::HelveticaBold)
             .map_err(|e| format!("PDF font error: {}", e))?;
-        let mut p = Self { doc, page, layer, font, bold, y: 16.0 };
+        let mut p = Self {
+            doc,
+            page,
+            layer,
+            font,
+            bold,
+            y: 16.0,
+        };
         p.header();
         Ok(p)
     }
@@ -654,7 +768,11 @@ impl Pdf {
 
     fn text(&mut self, x: f64, size: f64, bold: bool, color: (f64, f64, f64), s: &str) {
         let y = self.y;
-        let font = if bold { self.bold.clone() } else { self.font.clone() };
+        let font = if bold {
+            self.bold.clone()
+        } else {
+            self.font.clone()
+        };
         self.with_layer(|l| {
             l.set_fill_color(Self::rgb(color));
             l.use_text(s, size as f32, mm(x), mm(PH - y), &font);
@@ -759,7 +877,15 @@ impl Pdf {
     }
 
     /// Horizontally centered text; `cx` is the center x, `y` the baseline.
-    fn text_centered(&mut self, cx: f64, y: f64, size: f64, bold: bool, color: (f64, f64, f64), s: &str) {
+    fn text_centered(
+        &mut self,
+        cx: f64,
+        y: f64,
+        size: f64,
+        bold: bool,
+        color: (f64, f64, f64),
+        s: &str,
+    ) {
         let w = Self::est_w(s, size);
         self.text_at(cx - w / 2.0, y, size, bold, color, s);
     }
@@ -767,7 +893,11 @@ impl Pdf {
     /// Vertical text reading bottom-to-top. (x, y) is the bottom end of the
     /// baseline in top-down mm; glyphs extend to the left of `x`.
     fn text_v(&mut self, x: f64, y: f64, size: f64, bold: bool, color: (f64, f64, f64), s: &str) {
-        let font = if bold { self.bold.clone() } else { self.font.clone() };
+        let font = if bold {
+            self.bold.clone()
+        } else {
+            self.font.clone()
+        };
         self.with_layer(|l| {
             l.set_fill_color(Self::rgb(color));
             l.begin_text_section();
@@ -808,7 +938,13 @@ impl Pdf {
         self.y = 21.0;
         self.text(ML + 13.0, 13.0, true, crimson, "HighBlossom PTY (Ltd)");
         self.y = 26.0;
-        self.text(ML + 13.0, 7.5, false, steel, "MATERIAL CUT - GLASS CUTTING OPTIMIZER");
+        self.text(
+            ML + 13.0,
+            7.5,
+            false,
+            steel,
+            "MATERIAL CUT - GLASS CUTTING OPTIMIZER",
+        );
         self.rect_fill(ML, 29.0, PW - ML - MR, 0.5, silver);
         self.y = 36.0;
     }
@@ -829,7 +965,13 @@ impl Pdf {
         self.y += 7.0;
     }
 
-    fn table(&mut self, headers: &[&str], widths: &[f64], rows: &[Vec<String>], red_col: Option<usize>) {
+    fn table(
+        &mut self,
+        headers: &[&str],
+        widths: &[f64],
+        rows: &[Vec<String>],
+        red_col: Option<usize>,
+    ) {
         let row_h = 6.0;
         let total_w: f64 = widths.iter().sum();
         let ink = hex_rgb(BRAND_INK);
@@ -878,7 +1020,11 @@ impl Pdf {
         let steel = hex_rgb(BRAND_STEEL);
         let crimson = hex_rgb(BRAND_CRIMSON);
         let green = hex_rgb(BRAND_GREEN);
-        let order = if sheet.from_order { "  -  TO ORDER" } else { "" };
+        let order = if sheet.from_order {
+            "  -  TO ORDER"
+        } else {
+            ""
+        };
         self.text(
             ML,
             10.0,
@@ -898,7 +1044,9 @@ impl Pdf {
         self.y += 5.0;
         // Leave ~10mm above the sheet for the width dimension line.
         let (ox, oy) = (ML, self.y + 10.0);
-        let colors = ["#CBBEEB", "#FFDFBA", "#FFFFBA", "#C7CEEA", "#E2D5F1", "#BAE1FF", "#D0C4DF", "#F2C6E7"];
+        let colors = [
+            "#CBBEEB", "#FFDFBA", "#FFFFBA", "#C7CEEA", "#E2D5F1", "#BAE1FF", "#D0C4DF", "#F2C6E7",
+        ];
         for rect in &sheet.waste_rects {
             let (x, y) = (ox + rect.x * scale, oy + rect.y * scale);
             let (w, h) = (rect.width * scale, rect.height * scale);
@@ -906,7 +1054,12 @@ impl Pdf {
             self.rect_stroke(x, y, w, h, crimson, 0.25);
             if w > 20.0 && h > 8.0 {
                 self.y = y + 4.0;
-                let dims = format!("{} x {} {}", fmt_len(rect.width), fmt_len(rect.height), unit);
+                let dims = format!(
+                    "{} x {} {}",
+                    fmt_len(rect.width),
+                    fmt_len(rect.height),
+                    unit
+                );
                 self.text(x + 0.8, 5.5, false, crimson, &pdf_fit(&dims, w - 1.6, 5.5));
             }
         }
@@ -917,7 +1070,12 @@ impl Pdf {
             self.rect_stroke(x, y, w, h, green, 0.25);
             if w > 20.0 && h > 8.0 {
                 self.y = y + 4.0;
-                let dims = format!("{} x {} {}", fmt_len(rect.width), fmt_len(rect.height), unit);
+                let dims = format!(
+                    "{} x {} {}",
+                    fmt_len(rect.width),
+                    fmt_len(rect.height),
+                    unit
+                );
                 self.text(x + 0.8, 5.5, false, green, &pdf_fit(&dims, w - 1.6, 5.5));
             }
         }
@@ -939,7 +1097,14 @@ impl Pdf {
                 let lw = Self::est_w(&llbl, 4.5);
                 let lc = y + h / 2.0;
                 self.text_v(dx - 0.7, lc + lw / 2.0, 4.5, false, steel, &llbl);
-                self.text_at(x + 1.0, y + h - 2.6, 6.0, false, ink, &pdf_fit(&cut.label, w - 2.0, 6.0));
+                self.text_at(
+                    x + 1.0,
+                    y + h - 2.6,
+                    6.0,
+                    false,
+                    ink,
+                    &pdf_fit(&cut.label, w - 2.0, 6.0),
+                );
             } else if w > 10.0 && h > 6.0 {
                 let dims = format!("{} x {} {}", fmt_len(cut.width), fmt_len(cut.height), unit);
                 self.y = y + h / 2.0 + 1.0;
@@ -951,14 +1116,28 @@ impl Pdf {
         // Overall sheet dimensions: width on top, length on the left.
         let dy = oy - 5.5;
         self.seg(ox - 0.4, oy - 0.3, ox - 0.4, dy - 0.7, steel, 0.15);
-        self.seg(ox + dw + 0.4, oy - 0.3, ox + dw + 0.4, dy - 0.7, steel, 0.15);
+        self.seg(
+            ox + dw + 0.4,
+            oy - 0.3,
+            ox + dw + 0.4,
+            dy - 0.7,
+            steel,
+            0.15,
+        );
         self.dim(ox - 0.5, dy, ox + dw + 0.5, dy, steel);
         let wlbl = format!("Width: {} {}", fmt_len(sheet.sheet_width), unit);
         self.text_centered(ox + dw / 2.0, dy - 1.4, 6.5, false, steel, &wlbl);
 
         let dx = ox - 5.5;
         self.seg(ox - 0.3, oy - 0.4, dx + 0.7, oy - 0.4, steel, 0.15);
-        self.seg(ox - 0.3, oy + dh + 0.4, dx + 0.7, oy + dh + 0.4, steel, 0.15);
+        self.seg(
+            ox - 0.3,
+            oy + dh + 0.4,
+            dx + 0.7,
+            oy + dh + 0.4,
+            steel,
+            0.15,
+        );
         self.dim(dx, oy - 0.5, dx, oy + dh + 0.5, steel);
         let llbl = format!("Length: {} {}", fmt_len(sheet.sheet_height), unit);
         let lw = Self::est_w(&llbl, 6.5);
@@ -983,7 +1162,9 @@ impl Pdf {
     }
 
     fn save(self) -> Result<Vec<u8>, String> {
-        self.doc.save_to_bytes().map_err(|e| format!("PDF save error: {}", e))
+        self.doc
+            .save_to_bytes()
+            .map_err(|e| format!("PDF save error: {}", e))
     }
 }
 
@@ -997,13 +1178,45 @@ pub fn build_report_pdf(result: &CalculationResult, project: &Project) -> Result
 
     pdf.text(ML, 14.0, true, ink, "Cut Optimization Report");
     pdf.y += 6.0;
-    pdf.text(ML, 8.5, false, steel, &format!("Generated {}", chrono::Utc::now().format("%Y-%m-%d %H:%M UTC")));
+    pdf.text(
+        ML,
+        8.5,
+        false,
+        steel,
+        &format!(
+            "Generated {}",
+            chrono::Utc::now().format("%Y-%m-%d %H:%M UTC")
+        ),
+    );
     pdf.y += 8.0;
 
     pdf.heading("Project Settings");
-    pdf.text(ML, 9.0, false, ink, &format!("Unit system: {:?}    Kerf: {:.1} {}    Min offcut: {:.1} {}", unit, project.kerf, u, project.min_offcut_size, u));
+    pdf.text(
+        ML,
+        9.0,
+        false,
+        ink,
+        &format!(
+            "Unit system: {:?}    Kerf: {:.1} {}    Min offcut: {:.1} {}",
+            unit, project.kerf, u, project.min_offcut_size, u
+        ),
+    );
     pdf.y += 5.0;
-    pdf.text(ML, 9.0, false, ink, &format!("Sheet choice: {}    Extra sheets allowed: {}", project.sheet_policy.label(), if project.allow_extra_sheets { "yes" } else { "no" }));
+    pdf.text(
+        ML,
+        9.0,
+        false,
+        ink,
+        &format!(
+            "Sheet choice: {}    Extra sheets allowed: {}",
+            project.sheet_policy.label(),
+            if project.allow_extra_sheets {
+                "yes"
+            } else {
+                "no"
+            }
+        ),
+    );
     pdf.y += 8.0;
 
     pdf.heading("Summary");
@@ -1012,14 +1225,34 @@ pub fn build_report_pdf(result: &CalculationResult, project: &Project) -> Result
         vec!["Sheets Needed".into(), s.sheets_needed.to_string()],
         vec!["From Stock".into(), s.sheets_from_stock.to_string()],
         vec!["To Order".into(), s.sheets_to_order.to_string()],
-        vec!["Sheets In Stock (all)".into(), format!("{} ({})", s.stock_sheets_total, fmt_area(s.stock_area_total, unit))],
-        vec!["Sheets Remaining (all)".into(), format!("{} ({})", s.stock_sheets_remaining, fmt_area(s.stock_area_remaining, unit))],
+        vec![
+            "Sheets In Stock (all)".into(),
+            format!(
+                "{} ({})",
+                s.stock_sheets_total,
+                fmt_area(s.stock_area_total, unit)
+            ),
+        ],
+        vec![
+            "Sheets Remaining (all)".into(),
+            format!(
+                "{} ({})",
+                s.stock_sheets_remaining,
+                fmt_area(s.stock_area_remaining, unit)
+            ),
+        ],
         vec!["Unplaced Pieces".into(), s.unplaced_units.to_string()],
-        vec!["Total Waste".into(), format!("{:.1}%", s.total_waste_percent)],
+        vec![
+            "Total Waste".into(),
+            format!("{:.1}%", s.total_waste_percent),
+        ],
         vec!["Used Area".into(), fmt_area(s.used_area, unit)],
         vec!["Waste Area".into(), fmt_area(s.waste_area, unit)],
         vec!["Reusable Offcut".into(), fmt_area(s.offcut_area, unit)],
-        vec!["Calculation Time".into(), format!("{} ms", result.calculation_time_ms)],
+        vec![
+            "Calculation Time".into(),
+            format!("{} ms", result.calculation_time_ms),
+        ],
     ];
     pdf.table(&["Metric", "Value"], &[70.0, 108.0], &summary_rows, None);
 
@@ -1049,10 +1282,22 @@ pub fn build_report_pdf(result: &CalculationResult, project: &Project) -> Result
         total_required.to_string(),
         s.stock_sheets_remaining.to_string(),
         s.sheets_to_order.to_string(),
-        if total_area > 0.0 { format!("{:.1}%", 100.0 * total_used / total_area) } else { "-".into() },
+        if total_area > 0.0 {
+            format!("{:.1}%", 100.0 * total_used / total_area)
+        } else {
+            "-".into()
+        },
     ]);
     pdf.table(
-        &["Sheet No", "Size", "In Stock", "Required", "Remaining", "To Order", "Yield"],
+        &[
+            "Sheet No",
+            "Size",
+            "In Stock",
+            "Required",
+            "Remaining",
+            "To Order",
+            "Yield",
+        ],
         &[28.0, 42.0, 20.0, 22.0, 24.0, 20.0, 22.0],
         &stock_rows,
         Some(5),
@@ -1068,11 +1313,20 @@ pub fn build_report_pdf(result: &CalculationResult, project: &Project) -> Result
                 p.required.to_string(),
                 p.placed.to_string(),
                 p.unplaced.to_string(),
-                if p.unplaced > 0 { p.reason.map(|r| r.label()).unwrap_or("").to_string() } else { String::new() },
+                if p.unplaced > 0 {
+                    p.reason.map(|r| r.label()).unwrap_or("").to_string()
+                } else {
+                    String::new()
+                },
             ]
         })
         .collect();
-    pdf.table(&["Part", "Required", "Placed", "Unplaced", "Reason"], &[46.0, 20.0, 20.0, 22.0, 70.0], &part_rows, Some(3));
+    pdf.table(
+        &["Part", "Required", "Placed", "Unplaced", "Reason"],
+        &[46.0, 20.0, 20.0, 22.0, 70.0],
+        &part_rows,
+        Some(3),
+    );
 
     pdf.heading("Sheet Layouts");
     for sheet in &result.sheets {
@@ -1081,37 +1335,68 @@ pub fn build_report_pdf(result: &CalculationResult, project: &Project) -> Result
     pdf.save()
 }
 
-pub fn export_report_pdf(result: &CalculationResult, project: &Project, path: &Path) -> Result<(), String> {
+pub fn export_report_pdf(
+    result: &CalculationResult,
+    project: &Project,
+    path: &Path,
+) -> Result<(), String> {
     let bytes = build_report_pdf(result, project)?;
     write_atomic(path, &bytes)
 }
 
 // ---------------------------------------------------------------- Excel
 
-fn write_xlsx(result: &CalculationResult, project: &Project, path: &Path) -> Result<(), rust_xlsxwriter::XlsxError> {
+fn write_xlsx(
+    result: &CalculationResult,
+    project: &Project,
+    path: &Path,
+) -> Result<(), rust_xlsxwriter::XlsxError> {
     use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Workbook};
 
     let crimson = Color::RGB(0xC2223A);
     let porcelain = Color::RGB(0xF4F4F7);
     let ink = Color::RGB(0x17181C);
 
-    let title = Format::new().set_bold().set_font_size(14).set_font_color(crimson);
-    let sub = Format::new().set_font_size(9).set_font_color(Color::RGB(0x7C8AA0));
+    let title = Format::new()
+        .set_bold()
+        .set_font_size(14)
+        .set_font_color(crimson);
+    let sub = Format::new()
+        .set_font_size(9)
+        .set_font_color(Color::RGB(0x7C8AA0));
     let header = Format::new()
         .set_bold()
         .set_font_color(Color::White)
         .set_background_color(crimson)
         .set_border(FormatBorder::Thin)
         .set_align(FormatAlign::Center);
-    let cell = Format::new().set_border(FormatBorder::Thin).set_font_color(ink);
-    let cell_alt = Format::new().set_border(FormatBorder::Thin).set_background_color(porcelain).set_font_color(ink);
-    let num = Format::new().set_border(FormatBorder::Thin).set_num_format("0.00");
-    let num_alt = Format::new().set_border(FormatBorder::Thin).set_num_format("0.00").set_background_color(porcelain);
-    let red = Format::new().set_border(FormatBorder::Thin).set_bold().set_font_color(crimson);
-    let center = Format::new().set_border(FormatBorder::Thin).set_align(FormatAlign::Center);
+    let cell = Format::new()
+        .set_border(FormatBorder::Thin)
+        .set_font_color(ink);
+    let cell_alt = Format::new()
+        .set_border(FormatBorder::Thin)
+        .set_background_color(porcelain)
+        .set_font_color(ink);
+    let num = Format::new()
+        .set_border(FormatBorder::Thin)
+        .set_num_format("0.00");
+    let num_alt = Format::new()
+        .set_border(FormatBorder::Thin)
+        .set_num_format("0.00")
+        .set_background_color(porcelain);
+    let red = Format::new()
+        .set_border(FormatBorder::Thin)
+        .set_bold()
+        .set_font_color(crimson);
+    let center = Format::new()
+        .set_border(FormatBorder::Thin)
+        .set_align(FormatAlign::Center);
 
     let mut wb = Workbook::new();
-    let stamp = format!("Generated {} - Material Cut", chrono::Utc::now().format("%Y-%m-%d %H:%M UTC"));
+    let stamp = format!(
+        "Generated {} - Material Cut",
+        chrono::Utc::now().format("%Y-%m-%d %H:%M UTC")
+    );
     let unit = project.unit_system;
     let u = unit.label();
 
@@ -1129,18 +1414,51 @@ fn write_xlsx(result: &CalculationResult, project: &Project, path: &Path) -> Res
         ("Sheets Needed".into(), s.sheets_needed.to_string()),
         ("From Stock".into(), s.sheets_from_stock.to_string()),
         ("To Order".into(), s.sheets_to_order.to_string()),
-        ("Sheets In Stock (all)".into(), format!("{} ({})", s.stock_sheets_total, fmt_area(s.stock_area_total, unit))),
-        ("Sheets Remaining (all)".into(), format!("{} ({})", s.stock_sheets_remaining, fmt_area(s.stock_area_remaining, unit))),
+        (
+            "Sheets In Stock (all)".into(),
+            format!(
+                "{} ({})",
+                s.stock_sheets_total,
+                fmt_area(s.stock_area_total, unit)
+            ),
+        ),
+        (
+            "Sheets Remaining (all)".into(),
+            format!(
+                "{} ({})",
+                s.stock_sheets_remaining,
+                fmt_area(s.stock_area_remaining, unit)
+            ),
+        ),
         ("Unplaced Pieces".into(), s.unplaced_units.to_string()),
-        ("Total Waste %".into(), format!("{:.1}", s.total_waste_percent)),
+        (
+            "Total Waste %".into(),
+            format!("{:.1}", s.total_waste_percent),
+        ),
         ("Used Area".into(), fmt_area(s.used_area, unit)),
         ("Waste Area".into(), fmt_area(s.waste_area, unit)),
         ("Reusable Offcut".into(), fmt_area(s.offcut_area, unit)),
         ("Kerf".into(), format!("{:.1} {}", project.kerf, u)),
-        ("Min Offcut".into(), format!("{:.1} {}", project.min_offcut_size, u)),
-        ("Sheet Choice".into(), project.sheet_policy.label().to_string()),
-        ("Extra Sheets Allowed".into(), if project.allow_extra_sheets { "yes".into() } else { "no".into() }),
-        ("Calculation Time (ms)".into(), result.calculation_time_ms.to_string()),
+        (
+            "Min Offcut".into(),
+            format!("{:.1} {}", project.min_offcut_size, u),
+        ),
+        (
+            "Sheet Choice".into(),
+            project.sheet_policy.label().to_string(),
+        ),
+        (
+            "Extra Sheets Allowed".into(),
+            if project.allow_extra_sheets {
+                "yes".into()
+            } else {
+                "no".into()
+            },
+        ),
+        (
+            "Calculation Time (ms)".into(),
+            result.calculation_time_ms.to_string(),
+        ),
     ];
     for (i, (k, v)) in rows.iter().enumerate() {
         let r = (i + 4) as u32;
@@ -1158,14 +1476,27 @@ fn write_xlsx(result: &CalculationResult, project: &Project, path: &Path) -> Res
     ws.set_name("Stock Usage")?;
     ws.write_string_with_format(0, 0, "HighBlossom PTY (Ltd) - Stock Usage", &title)?;
     ws.write_string_with_format(1, 0, &stamp, &sub)?;
-    let headers = ["Sheet No", "Width", "Length", "In Stock", "Required", "Remaining", "To Order", "Yield %"];
+    let headers = [
+        "Sheet No",
+        "Width",
+        "Length",
+        "In Stock",
+        "Required",
+        "Remaining",
+        "To Order",
+        "Yield %",
+    ];
     for (c, h) in headers.iter().enumerate() {
         ws.write_string_with_format(3, c as u16, *h, &header)?;
         ws.set_column_width(c as u16, if c == 0 { 14 } else { 12 })?;
     }
     for (i, l) in result.stock_usage.iter().enumerate() {
         let r = (i + 4) as u32;
-        let (cf, nf) = if i % 2 == 0 { (&cell_alt, &num_alt) } else { (&cell, &num) };
+        let (cf, nf) = if i % 2 == 0 {
+            (&cell_alt, &num_alt)
+        } else {
+            (&cell, &num)
+        };
         ws.write_string_with_format(r, 0, &l.sheet_no, cf)?;
         ws.write_number_with_format(r, 1, l.width, nf)?;
         ws.write_number_with_format(r, 2, l.height, nf)?;
@@ -1182,7 +1513,12 @@ fn write_xlsx(result: &CalculationResult, project: &Project, path: &Path) -> Res
     let last = (result.stock_usage.len() + 4) as u32;
     ws.write_string_with_format(last, 0, "Total", &header)?;
     ws.write_number_with_format(last, 3, s.stock_sheets_total as f64, &center)?;
-    ws.write_number_with_format(last, 4, result.stock_usage.iter().map(|l| l.required).sum::<u32>() as f64, &center)?;
+    ws.write_number_with_format(
+        last,
+        4,
+        result.stock_usage.iter().map(|l| l.required).sum::<u32>() as f64,
+        &center,
+    )?;
     ws.write_number_with_format(last, 5, s.stock_sheets_remaining as f64, &center)?;
     ws.write_number_with_format(last, 6, s.sheets_to_order as f64, &center)?;
     ws.autofilter(3, 0, last - 1, 7)?;
@@ -1221,7 +1557,18 @@ fn write_xlsx(result: &CalculationResult, project: &Project, path: &Path) -> Res
     ws.set_name("Cut List")?;
     ws.write_string_with_format(0, 0, "HighBlossom PTY (Ltd) - Cut List", &title)?;
     ws.write_string_with_format(1, 0, &stamp, &sub)?;
-    let headers = ["Sheet", "Sheet No", "Stock Unit", "To Order", "Part Label", "X", "Y", "Width", "Length", "Area"];
+    let headers = [
+        "Sheet",
+        "Sheet No",
+        "Stock Unit",
+        "To Order",
+        "Part Label",
+        "X",
+        "Y",
+        "Width",
+        "Length",
+        "Area",
+    ];
     for (c, h) in headers.iter().enumerate() {
         ws.write_string_with_format(3, c as u16, *h, &header)?;
         ws.set_column_width(c as u16, if c == 4 { 24 } else { 12 })?;
@@ -1229,7 +1576,11 @@ fn write_xlsx(result: &CalculationResult, project: &Project, path: &Path) -> Res
     let mut r = 4u32;
     for sheet in &result.sheets {
         for cut in &sheet.placed_cuts {
-            let (cf, nf) = if r.is_multiple_of(2) { (&cell_alt, &num_alt) } else { (&cell, &num) };
+            let (cf, nf) = if r.is_multiple_of(2) {
+                (&cell_alt, &num_alt)
+            } else {
+                (&cell, &num)
+            };
             ws.write_number_with_format(r, 0, (sheet.sheet_index + 1) as f64, &center)?;
             ws.write_string_with_format(r, 1, &sheet.sheet_no, cf)?;
             ws.write_number_with_format(r, 2, sheet.line_unit_no as f64, &center)?;
@@ -1255,7 +1606,11 @@ fn write_xlsx(result: &CalculationResult, project: &Project, path: &Path) -> Res
     wb.save(path)
 }
 
-pub fn export_workbook_xlsx(result: &CalculationResult, project: &Project, path: &Path) -> Result<(), String> {
+pub fn export_workbook_xlsx(
+    result: &CalculationResult,
+    project: &Project,
+    path: &Path,
+) -> Result<(), String> {
     write_xlsx(result, project, path).map_err(|e| format!("Excel export error: {}", e))
 }
 
@@ -1272,7 +1627,10 @@ pub fn print_report(result: &CalculationResult, project: &Project) -> Result<Str
 
     #[cfg(target_os = "windows")]
     {
-        let ps = format!("Start-Process -FilePath '{}' -Verb Print", p.replace('\'', "''"));
+        let ps = format!(
+            "Start-Process -FilePath '{}' -Verb Print",
+            p.replace('\'', "''")
+        );
         let sent = Command::new("powershell")
             .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
             .status()
@@ -1288,11 +1646,20 @@ pub fn print_report(result: &CalculationResult, project: &Project) -> Result<Str
     #[cfg(not(target_os = "windows"))]
     {
         for prog in ["lp", "lpr"] {
-            if Command::new(prog).arg(&p).status().map(|s| s.success()).unwrap_or(false) {
+            if Command::new(prog)
+                .arg(&p)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+            {
                 return Ok(format!("Report sent to printer ({})", p));
             }
         }
-        let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        let opener = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
         let _ = Command::new(opener).arg(&p).status();
         Ok(format!("Opened print preview ({})", p))
     }
@@ -1314,12 +1681,21 @@ mod tests {
         let mut project = Project::new();
         assert!(project.stock.is_empty());
         assert!(project.parts.is_empty());
-        project.stock = vec![crate::model::StockSheet::new("X-9".to_string(), 2000.0, 1000.0, 7)];
+        project.stock = vec![crate::model::StockSheet::new(
+            "X-9".to_string(),
+            2000.0,
+            1000.0,
+            7,
+        )];
         project.stock[0].orderable = false;
         project.parts = vec![crate::model::Part::new("A".to_string(), 500.0, 500.0, 2)];
         let path = temp("roundtrip.hgb");
         save_project(&project, None, &path).unwrap();
-        let LoadedProject { project: loaded, migrated, legacy_ron } = load_project(&path).unwrap();
+        let LoadedProject {
+            project: loaded,
+            migrated,
+            legacy_ron,
+        } = load_project(&path).unwrap();
         assert!(!migrated);
         assert!(!legacy_ron);
         assert_eq!(loaded.stock.len(), 1);
@@ -1339,12 +1715,22 @@ mod tests {
         let _ = fs::remove_file(&bak);
 
         let mut first = Project::new();
-        first.stock = vec![crate::model::StockSheet::new("S-001".into(), 3000.0, 2000.0, 4)];
+        first.stock = vec![crate::model::StockSheet::new(
+            "S-001".into(),
+            3000.0,
+            2000.0,
+            4,
+        )];
         save_project(&first, None, &path).unwrap();
         assert!(!bak.exists(), "the first save has nothing to back up");
 
         let mut second = Project::new();
-        second.stock = vec![crate::model::StockSheet::new("S-002".into(), 2440.0, 1220.0, 9)];
+        second.stock = vec![crate::model::StockSheet::new(
+            "S-002".into(),
+            2440.0,
+            1220.0,
+            9,
+        )];
         save_project(&second, None, &path).unwrap();
 
         // The live file is the new project, the backup is the one it replaced.
@@ -1361,7 +1747,12 @@ mod tests {
     #[test]
     fn exports_do_not_leave_backups_beside_generated_files() {
         let mut project = Project::new();
-        project.stock = vec![crate::model::StockSheet::new("S-001".into(), 1000.0, 1000.0, 2)];
+        project.stock = vec![crate::model::StockSheet::new(
+            "S-001".into(),
+            1000.0,
+            1000.0,
+            2,
+        )];
         project.parts = vec![crate::model::Part::new("A".into(), 400.0, 400.0, 2)];
         let result = calculate(&project);
 
@@ -1393,12 +1784,19 @@ mod tests {
         )"#;
         let path = temp("old.ron");
         fs::write(&path, old).unwrap();
-        let LoadedProject { project, migrated, legacy_ron } = load_project(&path).unwrap();
+        let LoadedProject {
+            project,
+            migrated,
+            legacy_ron,
+        } = load_project(&path).unwrap();
         assert!(migrated);
         assert!(legacy_ron);
         assert_eq!(project.stock.len(), 1);
         assert_eq!(project.stock[0].sheet_no, "S-001");
-        assert_eq!((project.stock[0].width, project.stock[0].height), (3000.0, 1500.0));
+        assert_eq!(
+            (project.stock[0].width, project.stock[0].height),
+            (3000.0, 1500.0)
+        );
         assert_eq!(project.stock[0].qty_available, 0);
         assert!(project.allow_extra_sheets);
         let out = temp("old_resaved.hgb");
@@ -1413,8 +1811,18 @@ mod tests {
     #[test]
     fn exports_include_stock_columns_and_escape_labels() {
         let mut project = Project::new();
-        project.stock = vec![crate::model::StockSheet::new("A&B".to_string(), 1000.0, 1000.0, 1)];
-        project.parts = vec![crate::model::Part::new("<w1> & co".to_string(), 600.0, 600.0, 2)];
+        project.stock = vec![crate::model::StockSheet::new(
+            "A&B".to_string(),
+            1000.0,
+            1000.0,
+            1,
+        )];
+        project.parts = vec![crate::model::Part::new(
+            "<w1> & co".to_string(),
+            600.0,
+            600.0,
+            2,
+        )];
         let result = calculate(&project);
         assert_eq!(result.summary.sheets_to_order, 1);
 

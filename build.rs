@@ -30,7 +30,9 @@ fn main() {
     }
 
     let Some(windres) = find_windres() else {
-        println!("cargo:warning=windres.exe not found on PATH; building without icon/version resources.");
+        println!(
+            "cargo:warning=windres.exe not found on PATH; building without icon/version resources."
+        );
         return;
     };
 

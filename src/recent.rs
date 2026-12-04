@@ -24,7 +24,10 @@ pub fn load() -> Vec<PathBuf> {
         return Vec::new();
     };
     let list: Vec<PathBuf> = ron::de::from_str(&text).unwrap_or_default();
-    list.into_iter().filter(|p| p.exists()).take(MAX_RECENT).collect()
+    list.into_iter()
+        .filter(|p| p.exists())
+        .take(MAX_RECENT)
+        .collect()
 }
 
 /// Best effort: a failure to persist the list must never disturb the user.

@@ -214,8 +214,8 @@ fn diamond_path(center: egui::Pos2, half: f32, corner: f32) -> Vec<egui::Pos2> {
         let c = vertex - u * inset;
         let base = u.y.atan2(u.x);
         for s in 0..=8 {
-            let a = base - std::f32::consts::FRAC_PI_4
-                + (s as f32 / 8.0) * std::f32::consts::FRAC_PI_2;
+            let a =
+                base - std::f32::consts::FRAC_PI_4 + (s as f32 / 8.0) * std::f32::consts::FRAC_PI_2;
             pts.push(c + egui::vec2(a.cos(), a.sin()) * corner);
         }
     }
@@ -426,7 +426,13 @@ impl SplashApp {
             let a = if k % 4 == 0 { 16.0 } else { 9.0 };
             painter.line_segment(
                 [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-                egui::Stroke::new(1.0_f32, ca(egui::Color32::from_rgba_unmultiplied(124, 138, 160, a as u8), ga)),
+                egui::Stroke::new(
+                    1.0_f32,
+                    ca(
+                        egui::Color32::from_rgba_unmultiplied(124, 138, 160, a as u8),
+                        ga,
+                    ),
+                ),
             );
             x += spacing;
             k += 1;
@@ -437,7 +443,13 @@ impl SplashApp {
             let a = if k % 4 == 0 { 16.0 } else { 9.0 };
             painter.line_segment(
                 [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
-                egui::Stroke::new(1.0_f32, ca(egui::Color32::from_rgba_unmultiplied(124, 138, 160, a as u8), ga)),
+                egui::Stroke::new(
+                    1.0_f32,
+                    ca(
+                        egui::Color32::from_rgba_unmultiplied(124, 138, 160, a as u8),
+                        ga,
+                    ),
+                ),
             );
             y += spacing;
             k += 1;
@@ -500,7 +512,10 @@ impl SplashApp {
                     center + rot(egui::vec2(size * 0.7, size * 0.6)),
                     center + rot(egui::vec2(-size * 0.7, size * 0.6)),
                 ],
-                ca(egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 16), ga),
+                ca(
+                    egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 16),
+                    ga,
+                ),
                 egui::Stroke::NONE,
             ));
         }
@@ -523,7 +538,10 @@ impl SplashApp {
             painter.circle_filled(
                 egui::pos2(cx, lcy),
                 r * pulse,
-                ca(egui::Color32::from_rgba_unmultiplied(194, 34, 58, a as u8), la),
+                ca(
+                    egui::Color32::from_rgba_unmultiplied(194, 34, 58, a as u8),
+                    la,
+                ),
             );
         }
 
@@ -541,7 +559,10 @@ impl SplashApp {
             &gray_pts,
             gray_total,
             gray_p * gray_total,
-            egui::Stroke::new(stroke_w + 4.0, ca(egui::Color32::from_rgba_unmultiplied(171, 173, 181, 40), la)),
+            egui::Stroke::new(
+                stroke_w + 4.0,
+                ca(egui::Color32::from_rgba_unmultiplied(171, 173, 181, 40), la),
+            ),
         );
         stroke_partial(
             &painter,
@@ -557,7 +578,10 @@ impl SplashApp {
             &red_pts,
             red_total,
             red_p * red_total,
-            egui::Stroke::new(stroke_w + 4.0, ca(egui::Color32::from_rgba_unmultiplied(194, 34, 58, 46), la)),
+            egui::Stroke::new(
+                stroke_w + 4.0,
+                ca(egui::Color32::from_rgba_unmultiplied(194, 34, 58, 46), la),
+            ),
         );
         stroke_partial(
             &painter,
@@ -574,23 +598,57 @@ impl SplashApp {
         ] {
             if p > 0.0 && p < 1.0 {
                 let head = path_point(pts, cum, total, p * total);
-                painter.circle_filled(head, 8.0, ca(egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 50), la));
-                painter.circle_filled(head, 4.0, ca(egui::Color32::from_rgba_unmultiplied(255, 255, 255, 160), la));
+                painter.circle_filled(
+                    head,
+                    8.0,
+                    ca(
+                        egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 50),
+                        la,
+                    ),
+                );
+                painter.circle_filled(
+                    head,
+                    4.0,
+                    ca(
+                        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 160),
+                        la,
+                    ),
+                );
                 painter.circle_filled(head, 2.0, ca(egui::Color32::WHITE, la));
-                let spark = egui::vec2((t * 31.0).sin() as f32 * 4.0, (t * 27.0).cos() as f32 * 4.0);
-                painter.circle_filled(head + spark, 1.2, ca(egui::Color32::from_rgba_unmultiplied(245, 158, 11, 170), la));
-                painter.circle_filled(head - spark * 0.7, 1.0, ca(egui::Color32::from_rgba_unmultiplied(245, 158, 11, 120), la));
+                let spark =
+                    egui::vec2((t * 31.0).sin() as f32 * 4.0, (t * 27.0).cos() as f32 * 4.0);
+                painter.circle_filled(
+                    head + spark,
+                    1.2,
+                    ca(egui::Color32::from_rgba_unmultiplied(245, 158, 11, 170), la),
+                );
+                painter.circle_filled(
+                    head - spark * 0.7,
+                    1.0,
+                    ca(egui::Color32::from_rgba_unmultiplied(245, 158, 11, 120), la),
+                );
             }
         }
 
         // Idle: specular glints travel the finished strokes
         if gray_p >= 1.0 {
             let d = ((t - 1.25) * 150.0) as f32 + gray_total * 0.35;
-            glint(&painter, &gray_pts, &gray_cum, gray_total, d, SILVER, stroke_w, la);
+            glint(
+                &painter, &gray_pts, &gray_cum, gray_total, d, SILVER, stroke_w, la,
+            );
         }
         if red_p >= 1.0 {
             let d = ((t - 1.6) * 170.0) as f32;
-            glint(&painter, &red_pts, &red_cum, red_total, d, CRIMSON_BRIGHT, stroke_w, la);
+            glint(
+                &painter,
+                &red_pts,
+                &red_cum,
+                red_total,
+                d,
+                CRIMSON_BRIGHT,
+                stroke_w,
+                la,
+            );
         }
 
         // ---- Wordmark band wipes in across the center, like the asset ----
@@ -599,14 +657,15 @@ impl SplashApp {
         let band_w = (wm_w + 48.0) * band_t;
         let band_h = wm_h + 16.0;
         if band_w > 1.0 {
-            let band = egui::Rect::from_center_size(
-                egui::pos2(cx, lcy),
-                egui::vec2(band_w, band_h),
-            );
+            let band =
+                egui::Rect::from_center_size(egui::pos2(cx, lcy), egui::vec2(band_w, band_h));
             painter.rect_filled(
                 band.translate(egui::vec2(0.0, 2.0)),
                 3.0,
-                ca(egui::Color32::from_rgba_unmultiplied(23, 24, 28, 8), ga * band_t),
+                ca(
+                    egui::Color32::from_rgba_unmultiplied(23, 24, 28, 8),
+                    ga * band_t,
+                ),
             );
             painter.rect_filled(band, 3.0, ca(egui::Color32::WHITE, ga * band_t));
         }
@@ -628,11 +687,7 @@ impl SplashApp {
                 );
                 let cw = g.size().x;
                 if a > 0.0 {
-                    painter.galley(
-                        egui::pos2(lx, base_y + (1.0 - a) * 6.0),
-                        g,
-                        ca(INK, ga * a),
-                    );
+                    painter.galley(egui::pos2(lx, base_y + (1.0 - a) * 6.0), g, ca(INK, ga * a));
                 }
                 lx += cw + 5.5;
             }
@@ -671,7 +726,14 @@ impl SplashApp {
         if fill_w > 1.0 {
             let fill_rect =
                 egui::Rect::from_min_size(egui::pos2(bar_x, bar_y), egui::vec2(fill_w, 6.0));
-            gradient_rounded_rect(&painter, fill_rect, 3.0, ca(CRIMSON_BRIGHT, pa), ca(CRIMSON_DEEP, pa), true);
+            gradient_rounded_rect(
+                &painter,
+                fill_rect,
+                3.0,
+                ca(CRIMSON_BRIGHT, pa),
+                ca(CRIMSON_DEEP, pa),
+                true,
+            );
             let clip = painter.with_clip_rect(fill_rect);
             let sx = bar_x + (((t * 140.0) % (bar_w as f64 + 120.0)) as f32) - 60.0;
             clip.add(egui::Shape::convex_polygon(
@@ -686,8 +748,19 @@ impl SplashApp {
             ));
             if pe < 1.0 {
                 let tip = egui::pos2(bar_x + fill_w, bar_y + 3.0);
-                painter.circle_filled(tip, 6.0, ca(egui::Color32::from_rgba_unmultiplied(224, 50, 75, 60), pa));
-                painter.circle_filled(tip, 2.5, ca(egui::Color32::from_rgba_unmultiplied(255, 255, 255, 230), pa));
+                painter.circle_filled(
+                    tip,
+                    6.0,
+                    ca(egui::Color32::from_rgba_unmultiplied(224, 50, 75, 60), pa),
+                );
+                painter.circle_filled(
+                    tip,
+                    2.5,
+                    ca(
+                        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 230),
+                        pa,
+                    ),
+                );
             }
         }
 
@@ -723,7 +796,13 @@ impl SplashApp {
                 let a = 30.0 + 180.0 * s as f32 / 13.0;
                 painter.line_segment(
                     [p0, p1],
-                    egui::Stroke::new(1.8_f32, ca(egui::Color32::from_rgba_unmultiplied(194, 34, 58, a as u8), pa)),
+                    egui::Stroke::new(
+                        1.8_f32,
+                        ca(
+                            egui::Color32::from_rgba_unmultiplied(194, 34, 58, a as u8),
+                            pa,
+                        ),
+                    ),
                 );
             }
         }
@@ -754,11 +833,18 @@ impl SplashApp {
             egui::pos2(cx, chip_y + 10.0),
             egui::vec2(vg.size().x + 18.0, 20.0),
         );
-        painter.rect_filled(chip, 10.0, ca(egui::Color32::from_rgba_unmultiplied(194, 34, 58, 10), pa));
+        painter.rect_filled(
+            chip,
+            10.0,
+            ca(egui::Color32::from_rgba_unmultiplied(194, 34, 58, 10), pa),
+        );
         painter.rect_stroke(
             chip,
             10.0,
-            egui::Stroke::new(1.0_f32, ca(egui::Color32::from_rgba_unmultiplied(194, 34, 58, 90), pa)),
+            egui::Stroke::new(
+                1.0_f32,
+                ca(egui::Color32::from_rgba_unmultiplied(194, 34, 58, 90), pa),
+            ),
         );
         painter.galley(chip.center() - vg.size() * 0.5, vg, ca(CRIMSON_DEEP, pa));
 
@@ -800,9 +886,9 @@ impl eframe::App for SplashApp {
             Phase::Running => {
                 let skip = ctx.input(|i| {
                     i.pointer.any_click()
-                        || i.events.iter().any(|e| {
-                            matches!(e, egui::Event::Key { pressed: true, .. })
-                        })
+                        || i.events
+                            .iter()
+                            .any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))
                 });
                 if skip || t >= RUN_TIME + HOLD_TIME {
                     self.complete_all();

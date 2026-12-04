@@ -174,7 +174,15 @@ fn diamond_path(center: (f32, f32), half: f32, corner: f32) -> Vec<(f32, f32)> {
 fn render_master() -> Canvas {
     let mut c = Canvas::new(MASTER);
     // Ink tile
-    c.vertical_gradient(8.0, 8.0, (MASTER - 8) as f32, (MASTER - 8) as f32, 56.0, INK_TOP, INK_BOTTOM);
+    c.vertical_gradient(
+        8.0,
+        8.0,
+        (MASTER - 8) as f32,
+        (MASTER - 8) as f32,
+        56.0,
+        INK_TOP,
+        INK_BOTTOM,
+    );
 
     // Brand mark geometry (proportions of the splash logo, fitted to 256px):
     // two overlapping rounded outline diamonds — silver left, crimson right.
@@ -231,7 +239,11 @@ fn crc32(data: &[u8]) -> u32 {
     for &b in data {
         crc ^= b as u32;
         for _ in 0..8 {
-            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
         }
     }
     !crc

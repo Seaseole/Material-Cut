@@ -88,7 +88,10 @@ mod tests {
         let name = format!("MaterialCutSingleInstanceTest-{}", std::process::id());
 
         let first = acquire_named(&name).expect("first acquire should succeed");
-        assert!(acquire_named(&name).is_none(), "a second instance must be refused");
+        assert!(
+            acquire_named(&name).is_none(),
+            "a second instance must be refused"
+        );
 
         // Once the first guard is released the name is free again.
         drop(first);

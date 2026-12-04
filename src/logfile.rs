@@ -35,7 +35,9 @@ fn log_dir() -> Option<PathBuf> {
 
 /// Move `material-cut.log` to `material-cut.log.1` when it grows too large.
 fn rotate_if_large(path: &Path) {
-    let too_big = fs::metadata(path).map(|m| m.len() > MAX_BYTES).unwrap_or(false);
+    let too_big = fs::metadata(path)
+        .map(|m| m.len() > MAX_BYTES)
+        .unwrap_or(false);
     if !too_big {
         return;
     }
@@ -103,16 +105,16 @@ pub fn init() {
                 let _ = tracing_subscriber::fmt()
                     .with_env_filter(filter)
                     .with_ansi(false)
-                    .with_writer(move || FileSink { file: shared.clone() })
+                    .with_writer(move || FileSink {
+                        file: shared.clone(),
+                    })
                     .try_init();
                 return;
             }
         }
     }
 
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .try_init();
+    let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 }
 
 /// Log the panic (message, thread, backtrace) and tell the user where it went.
@@ -233,7 +235,9 @@ mod tests {
             .unwrap();
         let shared = Arc::new(Mutex::new(file));
 
-        let mut sink = FileSink { file: shared.clone() };
+        let mut sink = FileSink {
+            file: shared.clone(),
+        };
         sink.write_all(b"first\n").unwrap();
         sink.flush().unwrap();
 

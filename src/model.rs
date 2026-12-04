@@ -102,7 +102,6 @@ impl Part {
             lock_rotation: false,
         }
     }
-
 }
 
 /// A placed cut on a sheet
@@ -324,7 +323,8 @@ impl Project {
     /// quantity 0, so the result reads "to order" until real quantities are entered.
     pub fn migrate(&mut self) -> bool {
         let mut changed = false;
-        if self.stock.is_empty() && self.legacy_sheet_width > 0.0 && self.legacy_sheet_height > 0.0 {
+        if self.stock.is_empty() && self.legacy_sheet_width > 0.0 && self.legacy_sheet_height > 0.0
+        {
             self.stock.push(StockSheet::new(
                 "S-001".to_string(),
                 self.legacy_sheet_width,
@@ -354,7 +354,11 @@ impl Project {
     pub fn duplicate_sheet_nos(&self) -> Vec<String> {
         let mut dups: Vec<String> = Vec::new();
         for (i, s) in self.stock.iter().enumerate() {
-            let is_dup = self.stock.iter().enumerate().any(|(j, o)| i != j && o.sheet_no == s.sheet_no);
+            let is_dup = self
+                .stock
+                .iter()
+                .enumerate()
+                .any(|(j, o)| i != j && o.sheet_no == s.sheet_no);
             if is_dup && !dups.contains(&s.sheet_no) {
                 dups.push(s.sheet_no.clone());
             }

@@ -102,7 +102,11 @@ fn parse_inches_fraction(input: &str) -> Option<f64> {
     if parts.len() == 2 {
         let whole: f64 = parts[0].parse().ok()?;
         let fraction = parse_fraction(parts[1])?;
-        return Some(if whole < 0.0 { whole - fraction } else { whole + fraction });
+        return Some(if whole < 0.0 {
+            whole - fraction
+        } else {
+            whole + fraction
+        });
     }
 
     // Try simple fraction: "1/2"
