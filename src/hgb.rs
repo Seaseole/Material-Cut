@@ -183,6 +183,11 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, String> {
     let mut project: Project =
         ron::de::from_str(&text).map_err(|e| format!("Deserialization error: {}", e))?;
     let migrated = project.migrate();
+    // The CRC proves the bytes arrived intact; it says nothing about what they claim.
+    // Everything downstream assumes quantities and counts are sane, so refuse here.
+    project
+        .validate()
+        .map_err(|e| format!("This project file is not valid: {}", e))?;
     Ok(Decoded { project, migrated })
 }
 
@@ -442,6 +447,97 @@ mod tests {
         assert!(err.contains("corrupt"), "{}", err);
         assert!(decode(&bytes[..bytes.len() - 3]).is_err());
         assert!(decode(b"hello").is_err());
+    }
+
+    /// The CRC proves the bytes are intact, not that they are reasonable. A crafted
+    /// file must be refused before the packer tries to materialise it.
+    #[test]
+    fn a_hostile_quantity_is_refused_at_the_boundary() {
+        let mut p = Project::new();
+        p.stock = vec![StockSheet::new("S-001".into(), 3000.0, 2000.0, 4)];
+        p.parts = vec![Part::new("A".into(), 100.0, 100.0, u32::MAX)];
+
+        // Encoding does not validate: it is the writer, and it must stay able to
+        // round-trip whatever the model holds.
+        let bytes = encode(&p, None).expect("encode");
+        let err = decode(&bytes).unwrap_err();
+        assert!(err.contains("not valid"), "{err}");
+        assert!(err.contains("quantity"), "{err}");
+        assert!(
+            err.contains(&crate::model::MAX_PART_QUANTITY.to_string()),
+            "{err}"
+        );
+    }
+
+    /// Wrap arbitrary project RON in a container with *correct* checksums, the way a
+    /// hand-editor or a malicious generator would.
+    fn container_with_ron(ron_text: &str) -> Vec<u8> {
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        z.write_all(ron_text.as_bytes()).expect("compress");
+        let payload = z.finish().expect("compress");
+
+        let mut out = Vec::new();
+        out.extend_from_slice(&MAGIC);
+        out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        put_section(&mut out, TAG_PROJ, &payload);
+        out
+    }
+
+    /// The point of validation: the CRC only proves the bytes arrived intact. A file
+    /// with a perfect checksum and an impossible quantity must still be refused.
+    #[test]
+    fn a_hand_edited_payload_with_valid_checksums_is_still_refused() {
+        let mut p = Project::new();
+        p.stock = vec![StockSheet::new("S-001".into(), 3000.0, 2000.0, 4)];
+        let honest = ron::ser::to_string_pretty(&p, Default::default()).expect("serialize");
+
+        let hostile = honest.replace("qty_available: 4", "qty_available: 4_000_000");
+        assert_ne!(hostile, honest, "the edit must actually change the payload");
+
+        let bytes = container_with_ron(&hostile);
+        let err = decode(&bytes).unwrap_err();
+        assert!(err.contains("not valid"), "{err}");
+        assert!(err.contains("Stock line 1"), "{err}");
+    }
+
+    fn xorshift(state: &mut u64) -> u64 {
+        let mut x = *state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *state = x;
+        x
+    }
+
+    /// Not coverage-guided fuzzing, but it runs on every `cargo xtask ci` and catches
+    /// the class of bug that matters here: a panic or an unbounded allocation on input
+    /// that was never written by this app.
+    #[test]
+    fn corrupted_truncated_and_random_bytes_never_panic() {
+        let (p, r) = sample();
+        let base = encode(&p, Some(&r)).expect("encode");
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+
+        for _ in 0..300 {
+            let mut bytes = base.clone();
+            for _ in 0..=(xorshift(&mut seed) % 4) {
+                let i = (xorshift(&mut seed) as usize) % bytes.len();
+                bytes[i] ^= (xorshift(&mut seed) as u8) | 1;
+            }
+            let _ = decode(&bytes);
+            let _ = decode_preview(&bytes);
+        }
+
+        for cut in (0..base.len()).step_by(61) {
+            let _ = decode(&base[..cut]);
+        }
+
+        for _ in 0..200 {
+            let len = (xorshift(&mut seed) % 512) as usize;
+            let garbage: Vec<u8> = (0..len).map(|_| xorshift(&mut seed) as u8).collect();
+            let _ = decode(&garbage);
+        }
     }
 
     #[test]

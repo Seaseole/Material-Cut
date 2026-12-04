@@ -163,6 +163,9 @@ pub fn load_project(path: &Path) -> Result<LoadedProject, String> {
     let mut project: Project =
         ron::de::from_str(&text).map_err(|e| format!("Deserialization error: {}", e))?;
     let migrated = project.migrate();
+    project
+        .validate()
+        .map_err(|e| format!("This project file is not valid: {}", e))?;
     Ok(LoadedProject {
         project,
         migrated,

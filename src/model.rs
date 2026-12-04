@@ -261,6 +261,51 @@ impl Default for ProjectMetadata {
     }
 }
 
+// ---------------------------------------------------------------- limits
+
+/// Hard limits on what a project may contain.
+///
+/// These exist because a `.hgb` file is not a trusted input. The container has a magic
+/// number, a version and a CRC per section, which catches corruption but says nothing
+/// about intent: a hand-edited file can declare a part with a quantity of four billion
+/// and the packer will try to materialise it. The UI clamps what a person can type; this
+/// is the boundary that clamps what a file can claim.
+///
+/// Every limit matches or exceeds what the UI allows, so a project created in the app can
+/// never fail its own validation.
+pub const MAX_STOCK_LINES: usize = 1_000;
+pub const MAX_PARTS: usize = 10_000;
+pub const MAX_PART_QUANTITY: u32 = 10_000;
+pub const MAX_STOCK_QUANTITY: u32 = 100_000;
+/// Largest accepted dimension, in the project's own unit (100 m in millimetres).
+pub const MAX_DIMENSION: f64 = 100_000.0;
+/// Longest accepted label or sheet number, in characters.
+pub const MAX_TEXT_LEN: usize = 4_096;
+
+fn check_dimension(what: &str, field: &str, value: f64) -> Result<(), String> {
+    if !value.is_finite() {
+        return Err(format!("{what} has a non-numeric {field}."));
+    }
+    // Negative sizes are legal here: the packer reports them as "invalid size" rather
+    // than pretending they are zero. Only the magnitude is bounded.
+    if value.abs() > MAX_DIMENSION {
+        return Err(format!(
+            "{what} {field} of {value} is beyond the {MAX_DIMENSION} limit."
+        ));
+    }
+    Ok(())
+}
+
+fn check_text(what: &str, text: &str) -> Result<(), String> {
+    let len = text.chars().count();
+    if len > MAX_TEXT_LEN {
+        return Err(format!(
+            "{what} is {len} characters long; the limit is {MAX_TEXT_LEN}."
+        ));
+    }
+    Ok(())
+}
+
 /// A cutting optimization project
 ///
 /// `PartialEq` is what lets the editor tell a real edit from a redraw, and what
@@ -310,6 +355,57 @@ impl Default for Project {
             legacy_sheet_width: 0.0,
             legacy_sheet_height: 0.0,
         }
+    }
+}
+
+impl Project {
+    /// Reject a project that could not have come from this app.
+    ///
+    /// Called on every file read, before the data reaches the packer. Errors name the
+    /// limit so a legitimate user with a huge project can tell what happened.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.stock.len() > MAX_STOCK_LINES {
+            return Err(format!(
+                "File declares {} stock lines; the limit is {MAX_STOCK_LINES}.",
+                self.stock.len()
+            ));
+        }
+        if self.parts.len() > MAX_PARTS {
+            return Err(format!(
+                "File declares {} cut lines; the limit is {MAX_PARTS}.",
+                self.parts.len()
+            ));
+        }
+        check_dimension("Cutting gap (kerf)", "value", self.kerf)?;
+        check_dimension("Minimum offcut size", "value", self.min_offcut_size)?;
+
+        for (i, sheet) in self.stock.iter().enumerate() {
+            let what = format!("Stock line {}", i + 1);
+            check_dimension(&what, "width", sheet.width)?;
+            check_dimension(&what, "height", sheet.height)?;
+            if sheet.qty_available > MAX_STOCK_QUANTITY {
+                return Err(format!(
+                    "{what} declares {} sheets; the limit is {MAX_STOCK_QUANTITY}.",
+                    sheet.qty_available
+                ));
+            }
+            check_text(&format!("{what} sheet number"), &sheet.sheet_no)?;
+        }
+
+        for (i, part) in self.parts.iter().enumerate() {
+            let what = format!("Cut line {}", i + 1);
+            check_dimension(&what, "width", part.width)?;
+            check_dimension(&what, "height", part.height)?;
+            if part.quantity > MAX_PART_QUANTITY {
+                return Err(format!(
+                    "{what} declares a quantity of {}; the limit is {MAX_PART_QUANTITY}.",
+                    part.quantity
+                ));
+            }
+            check_text(&format!("{what} label"), &part.label)?;
+        }
+
+        Ok(())
     }
 }
 
@@ -364,5 +460,71 @@ impl Project {
             }
         }
         dups
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid() -> Project {
+        let mut p = Project::new();
+        p.stock = vec![StockSheet::new("S-001".into(), 3000.0, 2000.0, 4)];
+        p.parts = vec![Part::new("A".into(), 500.0, 400.0, 2)];
+        p.kerf = 3.0;
+        p.min_offcut_size = 100.0;
+        p
+    }
+
+    #[test]
+    fn a_project_from_the_ui_passes() {
+        assert!(valid().validate().is_ok());
+    }
+
+    #[test]
+    fn a_quantity_beyond_the_limit_is_refused() {
+        let mut p = valid();
+        p.parts[0].quantity = MAX_PART_QUANTITY + 1;
+        let err = p.validate().unwrap_err();
+        assert!(err.contains("quantity"), "{err}");
+        assert!(err.contains(&MAX_PART_QUANTITY.to_string()), "{err}");
+    }
+
+    #[test]
+    fn a_non_finite_dimension_is_refused() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut p = valid();
+            p.parts[0].width = bad;
+            assert!(p.validate().is_err(), "{bad} should be refused");
+        }
+    }
+
+    #[test]
+    fn an_absurd_dimension_is_refused_but_a_negative_one_is_not() {
+        let mut p = valid();
+        p.stock[0].width = MAX_DIMENSION * 2.0;
+        assert!(p.validate().is_err());
+
+        // A negative size is a legal, user-visible state: the packer reports it as
+        // "invalid size" instead of silently treating it as zero.
+        let mut p = valid();
+        p.parts[0].width = -5.0;
+        assert!(p.validate().is_ok());
+    }
+
+    #[test]
+    fn too_many_lines_are_refused() {
+        let mut p = valid();
+        p.parts = (0..=MAX_PARTS)
+            .map(|i| Part::new(format!("P{i}"), 10.0, 10.0, 1))
+            .collect();
+        assert!(p.validate().is_err());
+    }
+
+    #[test]
+    fn an_overlong_label_is_refused() {
+        let mut p = valid();
+        p.parts[0].label = "x".repeat(MAX_TEXT_LEN + 1);
+        assert!(p.validate().is_err());
     }
 }

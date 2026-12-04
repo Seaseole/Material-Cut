@@ -3,7 +3,10 @@ use crate::io::{
     export_stock_summary_csv, export_workbook_xlsx, load_preview, load_project, print_report,
     save_project,
 };
-use crate::model::{CalculationResult, Part, Project, SheetPolicy, StockSheet, UnitSystem};
+use crate::model::{
+    CalculationResult, Part, Project, SheetPolicy, StockSheet, UnitSystem, MAX_DIMENSION,
+    MAX_PART_QUANTITY, MAX_STOCK_QUANTITY,
+};
 use crate::packer::calculate;
 use eframe::egui;
 use std::collections::HashMap;
@@ -1553,11 +1556,11 @@ impl MaterialCutApp {
                         edit = edit.text_color(RED);
                     }
                     changed |= ui.add(edit).changed();
-                    changed |= drag_value(ui, egui::DragValue::new(&mut sheet.width).speed(1.0).clamp_range(1.0..=100000.0))
+                    changed |= drag_value(ui, egui::DragValue::new(&mut sheet.width).speed(1.0).clamp_range(1.0..=MAX_DIMENSION))
                         .changed();
-                    changed |= drag_value(ui, egui::DragValue::new(&mut sheet.height).speed(1.0).clamp_range(1.0..=100000.0))
+                    changed |= drag_value(ui, egui::DragValue::new(&mut sheet.height).speed(1.0).clamp_range(1.0..=MAX_DIMENSION))
                         .changed();
-                    changed |= drag_value(ui, egui::DragValue::new(&mut sheet.qty_available).speed(1.0).clamp_range(0..=100000))
+                    changed |= drag_value(ui, egui::DragValue::new(&mut sheet.qty_available).speed(1.0).clamp_range(0..=MAX_STOCK_QUANTITY))
                         .changed();
                     changed |= ui
                         .checkbox(&mut sheet.orderable, "")
@@ -1682,21 +1685,21 @@ impl MaterialCutApp {
                         ui,
                         egui::DragValue::new(&mut part.width)
                             .speed(1.0)
-                            .clamp_range(0.001..=100000.0),
+                            .clamp_range(0.001..=MAX_DIMENSION),
                     )
                     .changed();
                     changed |= drag_value(
                         ui,
                         egui::DragValue::new(&mut part.height)
                             .speed(1.0)
-                            .clamp_range(0.001..=100000.0),
+                            .clamp_range(0.001..=MAX_DIMENSION),
                     )
                     .changed();
                     changed |= drag_value(
                         ui,
                         egui::DragValue::new(&mut part.quantity)
                             .speed(1.0)
-                            .clamp_range(0..=10000),
+                            .clamp_range(0..=MAX_PART_QUANTITY),
                     )
                     .on_hover_text("Set to 0 to skip this cut without deleting the row")
                     .changed();
@@ -1857,7 +1860,7 @@ impl MaterialCutApp {
                     ui,
                     egui::DragValue::new(&mut self.new_project.sheet_width)
                         .speed(1.0)
-                        .clamp_range(0.0..=100000.0),
+                        .clamp_range(0.0..=MAX_DIMENSION),
                 );
                 ui.end_row();
                 ui.label(format!("Length ({}):", unit));
@@ -1865,7 +1868,7 @@ impl MaterialCutApp {
                     ui,
                     egui::DragValue::new(&mut self.new_project.sheet_height)
                         .speed(1.0)
-                        .clamp_range(0.0..=100000.0),
+                        .clamp_range(0.0..=MAX_DIMENSION),
                 );
                 ui.end_row();
                 ui.label("In stock:");
@@ -1873,7 +1876,7 @@ impl MaterialCutApp {
                     ui,
                     egui::DragValue::new(&mut self.new_project.sheet_qty)
                         .speed(1.0)
-                        .clamp_range(0..=100000),
+                        .clamp_range(0..=MAX_STOCK_QUANTITY),
                 );
                 ui.end_row();
                 ui.label("Orderable:");
@@ -1943,19 +1946,19 @@ impl MaterialCutApp {
                                 ui,
                                 egui::DragValue::new(&mut p.width)
                                     .speed(1.0)
-                                    .clamp_range(0.0..=100000.0),
+                                    .clamp_range(0.0..=MAX_DIMENSION),
                             );
                             drag_value(
                                 ui,
                                 egui::DragValue::new(&mut p.height)
                                     .speed(1.0)
-                                    .clamp_range(0.0..=100000.0),
+                                    .clamp_range(0.0..=MAX_DIMENSION),
                             );
                             drag_value(
                                 ui,
                                 egui::DragValue::new(&mut p.quantity)
                                     .speed(1.0)
-                                    .clamp_range(0..=10000),
+                                    .clamp_range(0..=MAX_PART_QUANTITY),
                             );
                             if ui.small_button("Remove").clicked() {
                                 to_remove = Some(i);
