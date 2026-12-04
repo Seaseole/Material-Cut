@@ -38,6 +38,14 @@ fn main() -> Result<(), eframe::Error> {
         tracing::info!("Opening from command line: {}", path.display());
     }
 
+    // Debug-only: exercises the crash path on demand, so the hook and the log can be
+    // verified after any refactor instead of waiting for a real crash. Never compiled
+    // into a release build, so a shipped binary cannot be made to panic this way.
+    #[cfg(debug_assertions)]
+    if std::env::args().any(|a| a == "--debug-panic") {
+        panic!("panic hook smoke test (--debug-panic)");
+    }
+
     let icon = egui::IconData {
         rgba: WINDOW_ICON_RGBA.to_vec(),
         width: 64,
