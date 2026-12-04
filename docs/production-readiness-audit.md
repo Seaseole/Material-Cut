@@ -14,14 +14,15 @@
 | P0-1 version control | **Done** — `git init`, baseline commit, `.gitattributes` |
 | P0-2 durable save + backup | **Done** — `fsync`, parent-dir sync, `<name>.bak` |
 | P0-5 crash capture + log file | **Done** — rotating log, panic hook, dialog |
-| P0-1 one-command gate | **Not started** — 33 pre-existing warnings block `-D warnings`; needs a cleanup pass first |
+| P0-1 one-command gate | **Done** — `cargo xtask ci`: fmt, clippy `-D warnings`, tests |
 | P0-3 dirty guard + single instance | **Done** — modal guard on every replacing path, named mutex |
 | P0-4 undo/redo | **Done** — bounded snapshot history, frame-level capture |
 
-Test count: 35 → 50. All eight commits are on `master`, baseline is `43403a8`.
+Test count: 35 → 50. All eleven commits are on `master`, baseline is `43403a8`.
 
-**Phase 1 (the safety net) is complete.** What remains from the audit is the
-one-command gate (blocked on 58 pre-existing clippy warnings) and Phase 2.
+**Phase 1 (the safety net) is complete**, including the gate. The 58 clippy warnings are
+gone, the tree is rustfmt-clean, and `cargo xtask ci` is the single definition of green
+locally and in CI. What remains is Phase 2 (input validation, threaded calculate).
 
 ---
 
