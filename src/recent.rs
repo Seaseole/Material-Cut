@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 const MAX_RECENT: usize = 8;
 const FILE_NAME: &str = "recent.ron";
 
-fn config_dir() -> Option<PathBuf> {
+/// Per-user configuration directory, shared with the log file (`logfile.rs`).
+pub(crate) fn config_dir() -> Option<PathBuf> {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))

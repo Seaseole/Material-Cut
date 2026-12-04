@@ -1,5 +1,6 @@
 use crate::model::{CalculationResult, Project, SheetResult, UnitSystem};
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use std::process::Command;
 
@@ -53,19 +54,79 @@ fn hex_rgb(hex: &str) -> (f64, f64, f64) {
 
 // ---------------------------------------------------------------- files
 
+/// Write `contents` to `path` so that a crash never leaves a half-written file.
+///
+/// The rename is atomic for the directory entry, but it is only *durable* once the
+/// bytes are on the platter. Without the `sync_all` below, a power cut between the
+/// write and the flush can leave a correctly-named, truncated file - the worst
+/// possible outcome, because it looks like a valid project.
 fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), String> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = std::path::PathBuf::from(tmp);
-    fs::write(&tmp, contents).map_err(|e| format!("File write error: {}", e))?;
-    fs::rename(&tmp, path).map_err(|e| {
+
+    let write_err = |e: std::io::Error| {
         let _ = fs::remove_file(&tmp);
         format!("File write error: {}", e)
-    })
+    };
+
+    let written = (|| -> std::io::Result<()> {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(contents)?;
+        file.sync_all()?;
+        // Windows refuses to rename over a file that is still open, so close it first.
+        drop(file);
+        fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+
+    written.map_err(write_err)?;
+
+    // On POSIX the rename is only durable once the directory entry itself is flushed.
+    // Windows has no equivalent (and no way to open a directory for sync), so this is
+    // deliberately unix-only rather than pretending the guarantee is the same.
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        if let Ok(handle) = fs::File::open(dir) {
+            let _ = handle.sync_all();
+        }
+    }
+
+    Ok(())
+}
+
+/// Path of the backup kept beside a project file: `project.hgb` -> `project.hgb.bak`.
+fn backup_path(path: &Path) -> std::path::PathBuf {
+    let mut bak = path.as_os_str().to_owned();
+    bak.push(".bak");
+    std::path::PathBuf::from(bak)
+}
+
+/// Keep the previous good version of a project beside the new one.
+///
+/// Best effort on purpose: a backup that cannot be written (read-only folder, a file
+/// locked by a backup agent) must never block the save the user actually asked for.
+fn rotate_backup(path: &Path) {
+    if !path.exists() {
+        return;
+    }
+    let bak = backup_path(path);
+    if let Err(e) = fs::copy(path, &bak) {
+        tracing::warn!(
+            "Could not write backup {} for {}: {}",
+            bak.display(),
+            path.display(),
+            e
+        );
+    }
 }
 
 /// Save as a `.hgb` container. The optional calculated layout feeds the embedded
 /// thumbnail and summary; pass `None` before the first calculation.
+///
+/// The previous version is kept as `<name>.bak` first, so one bad save is recoverable.
+/// Exports go through `write_atomic` directly and deliberately leave no backup: a
+/// `.bak` beside every generated CSV or SVG would be noise, not safety.
 pub fn save_project(
     project: &Project,
     result: Option<&CalculationResult>,
@@ -74,6 +135,7 @@ pub fn save_project(
     let mut to_save = project.clone();
     to_save.metadata.modified_at = chrono::Utc::now();
     let bytes = crate::hgb::encode(&to_save, result)?;
+    rotate_backup(path);
     write_atomic(path, &bytes)
 }
 
@@ -1271,6 +1333,51 @@ mod tests {
         assert!(!loaded.stock[0].orderable);
         assert_eq!(project.parts.len(), loaded.parts.len());
         assert!(!path.with_extension("hgb.tmp").exists());
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn saving_twice_keeps_the_previous_version_as_a_backup() {
+        let path = temp("backup.hgb");
+        let bak = temp("backup.hgb.bak");
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&bak);
+
+        let mut first = Project::new();
+        first.stock = vec![crate::model::StockSheet::new("S-001".into(), 3000.0, 2000.0, 4)];
+        save_project(&first, None, &path).unwrap();
+        assert!(!bak.exists(), "the first save has nothing to back up");
+
+        let mut second = Project::new();
+        second.stock = vec![crate::model::StockSheet::new("S-002".into(), 2440.0, 1220.0, 9)];
+        save_project(&second, None, &path).unwrap();
+
+        // The live file is the new project, the backup is the one it replaced.
+        let live = load_project(&path).unwrap();
+        assert_eq!(live.project.stock[0].sheet_no, "S-002");
+        let previous = load_project(&bak).unwrap();
+        assert_eq!(previous.project.stock[0].sheet_no, "S-001");
+        assert_eq!(previous.project.stock[0].qty_available, 4);
+
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&bak);
+    }
+
+    #[test]
+    fn exports_do_not_leave_backups_beside_generated_files() {
+        let mut project = Project::new();
+        project.stock = vec![crate::model::StockSheet::new("S-001".into(), 1000.0, 1000.0, 2)];
+        project.parts = vec![crate::model::Part::new("A".into(), 400.0, 400.0, 2)];
+        let result = calculate(&project);
+
+        let path = temp("nobackup.csv");
+        let _ = fs::remove_file(&path);
+        export_cut_list_csv(&result, &path).unwrap();
+        export_cut_list_csv(&result, &path).unwrap();
+
+        let mut bak = path.as_os_str().to_owned();
+        bak.push(".bak");
+        assert!(!std::path::PathBuf::from(bak).exists());
         let _ = fs::remove_file(&path);
     }
 
