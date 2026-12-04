@@ -161,6 +161,21 @@ pub struct MaterialCutApp {
     theme: ThemeMode,
     new_project: NewProjectDraft,
     busy_task: Option<BusyTask>,
+    /// The layout calculation currently running off the UI thread, if any. Kept
+    /// apart from `busy_task` so an export in progress does not block a
+    /// recalculation and a long calculation does not disable the export buttons.
+    calc_task: Option<CalcTask>,
+    /// Bumped once per calculation request. A result whose id is no longer current
+    /// was superseded by a newer request and is dropped instead of applied.
+    calc_seq: u64,
+    /// The user explicitly asked for a calculation that has not started yet, because
+    /// one was already running. Separate from `needs_recalculate`, which means "the
+    /// inputs changed" - an explicit request must be honoured even with
+    /// auto-calculate off.
+    calc_wanted: bool,
+    /// When the inputs last changed, used to debounce auto-calculate so a drag
+    /// produces one calculation rather than one per frame.
+    inputs_changed_at: Option<std::time::Instant>,
     /// Most recently opened or saved `.hgb` files, newest first
     recent: Vec<PathBuf>,
     /// Lazily loaded gallery cards (thumbnail + summary); `None` = unreadable file
@@ -210,6 +225,21 @@ struct BusyTask {
     label: String,
     rx: std::sync::mpsc::Receiver<Result<String, String>>,
 }
+
+/// One layout calculation running on a worker thread.
+///
+/// `calculate` is CPU-bound and, on a large project, long enough to freeze the
+/// window. Running it here keeps the canvas panning and the cancel button live.
+/// The thread is never joined: a superseded run is left to finish and drop its
+/// result, because waiting for it is exactly the stall this exists to avoid.
+struct CalcTask {
+    id: u64,
+    rx: std::sync::mpsc::Receiver<CalculationResult>,
+}
+
+/// Auto-calculate waits this long after the last input change. Long enough that
+/// dragging a value produces one calculation, short enough to feel immediate.
+const AUTO_CALC_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
 
 // ---------------------------------------------------------------- undo history
 
@@ -325,6 +355,12 @@ impl Default for MaterialCutApp {
             theme: ThemeMode::Dark,
             new_project: NewProjectDraft::default(),
             busy_task: None,
+            calc_task: None,
+            calc_seq: 0,
+            calc_wanted: false,
+            // `None` means "due immediately", so the first calculation starts on the
+            // first frame instead of waiting out a debounce nothing is racing.
+            inputs_changed_at: None,
             recent: crate::recent::load(),
             recent_cards: HashMap::new(),
             pending_open: None,
@@ -387,8 +423,11 @@ impl MaterialCutApp {
         }
     }
 
-    fn recalculate(&mut self) {
-        let result = calculate(&self.project);
+    /// Adopt a finished calculation: status line, sheet selection, result.
+    ///
+    /// Shared by the worker thread and the synchronous export path so the two
+    /// cannot drift apart in what they report.
+    fn apply_calculation(&mut self, result: CalculationResult) {
         if let Some(i) = self.selected_sheet {
             if i >= result.sheets.len() {
                 self.selected_sheet = None;
@@ -407,12 +446,143 @@ impl MaterialCutApp {
         ));
         self.calculation_result = Some(result);
         self.needs_recalculate = false;
+        self.inputs_changed_at = None;
+    }
+
+    /// Calculate on this thread. Used by the export paths, which cannot write a
+    /// file until they hold a result, and by tests.
+    fn recalculate(&mut self) {
+        // A calculation done here supersedes any in flight; dropping the task
+        // guarantees the older answer cannot land on top of this one.
+        self.calc_seq = self.calc_seq.wrapping_add(1);
+        self.calc_task = None;
+        self.calc_wanted = false;
+        let result = calculate(&self.project);
+        self.apply_calculation(result);
     }
 
     fn ensure_calculated(&mut self) {
         if self.needs_recalculate || self.calculation_result.is_none() {
             self.recalculate();
         }
+    }
+
+    /// Ask for a calculation - Ctrl+Enter, the Calculate button, the menu.
+    ///
+    /// Starts one immediately unless a run is already going, in which case the
+    /// request is remembered and `tick_calculation` picks it up the moment that run
+    /// finishes. Queueing rather than starting a second thread is deliberate: each
+    /// run allocates the packer's working set, so overlapping runs would multiply
+    /// peak memory to produce an answer that is already stale.
+    fn request_recalculate(&mut self, ctx: &egui::Context) {
+        self.calc_wanted = true;
+        self.tick_calculation(ctx);
+        ctx.request_repaint();
+    }
+
+    /// Spawn the worker. Only called when no run is in flight.
+    ///
+    /// The project is cloned before the spawn so the worker never reads state the
+    /// UI thread can mutate underneath it. `needs_recalculate` is cleared here
+    /// rather than when the result lands: that snapshot is what is being computed,
+    /// so any change arriving during the run sets the flag again and is picked up
+    /// after it finishes.
+    fn start_calculation(&mut self, ctx: &egui::Context) {
+        self.calc_seq = self.calc_seq.wrapping_add(1);
+        let id = self.calc_seq;
+        let snapshot = self.project.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("layout-calc".to_string())
+            .spawn(move || {
+                let _ = tx.send(calculate(&snapshot));
+            });
+
+        match spawned {
+            Ok(_) => {
+                self.calc_task = Some(CalcTask { id, rx });
+                self.needs_recalculate = false;
+                self.calc_wanted = false;
+                self.inputs_changed_at = None;
+            }
+            Err(e) => {
+                // Out of threads or handles. A frozen frame beats no answer, so do
+                // the work here instead of leaving the user with a stale layout.
+                tracing::warn!("could not start the calculation thread: {}", e);
+                self.recalculate();
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    /// Collect a finished calculation, once per frame.
+    fn poll_calc_task(&mut self, ctx: &egui::Context) {
+        let outcome = self.calc_task.as_ref().map(|t| (t.id, t.rx.try_recv()));
+        match outcome {
+            Some((id, Ok(result))) => {
+                self.calc_task = None;
+                if id == self.calc_seq {
+                    self.apply_calculation(result);
+                }
+                // Otherwise a synchronous run finished while this one was going;
+                // that answer is newer, so this one is dropped.
+            }
+            Some((_, Err(std::sync::mpsc::TryRecvError::Empty))) => {
+                ctx.request_repaint();
+            }
+            Some((_, Err(std::sync::mpsc::TryRecvError::Disconnected))) => {
+                self.calc_task = None;
+                // Do not retry on its own: a calculation that died will die again.
+                // The panic hook has already written the details to the log, and
+                // Calculate is one click away.
+                self.set_error("Layout calculation failed - see the log for details");
+            }
+            None => {}
+        }
+    }
+
+    /// Per-frame driver for the calculation: start a queued request, or start one
+    /// once the inputs have settled.
+    ///
+    /// Runs every frame instead of at each mutation site, so a new edit control
+    /// cannot forget to schedule a recalculation. At most one worker exists at a
+    /// time; anything asked for during a run waits here until it finishes.
+    fn tick_calculation(&mut self, ctx: &egui::Context) {
+        if self.calc_task.is_some() {
+            return;
+        }
+        // An explicit request never waits for the debounce.
+        if self.calc_wanted {
+            self.start_calculation(ctx);
+            return;
+        }
+        if !self.needs_recalculate {
+            return;
+        }
+        // With auto-calculate off, only fill in a result that does not exist yet;
+        // chasing every edit is exactly what the user turned off. Without this an
+        // opened project would show an empty canvas until Calculate was pressed.
+        if !self.auto_calculate && self.calculation_result.is_some() {
+            return;
+        }
+        match self.inputs_changed_at {
+            Some(at) => {
+                let elapsed = at.elapsed();
+                if elapsed >= AUTO_CALC_DELAY {
+                    self.start_calculation(ctx);
+                } else {
+                    // egui only repaints on input; wake it when the wait is over.
+                    ctx.request_repaint_after(AUTO_CALC_DELAY - elapsed);
+                }
+            }
+            None => self.start_calculation(ctx),
+        }
+    }
+
+    /// Mark the inputs as changed: results are stale and the debounce restarts.
+    fn mark_inputs_changed(&mut self) {
+        self.needs_recalculate = true;
+        self.inputs_changed_at = Some(std::time::Instant::now());
     }
 
     /// Run a slow export/print job off the UI thread. The status bar shows a
@@ -478,7 +648,7 @@ impl MaterialCutApp {
             part.height *= factor;
         }
         self.project.unit_system = new;
-        self.needs_recalculate = true;
+        self.mark_inputs_changed();
         self.project_dirty = true;
     }
 
@@ -542,7 +712,7 @@ impl MaterialCutApp {
         self.project = previous;
         // The undo must not itself be captured as a new edit.
         self.pre_edit = None;
-        self.needs_recalculate = true;
+        self.mark_inputs_changed();
         self.refresh_dirty();
     }
 
@@ -552,7 +722,7 @@ impl MaterialCutApp {
         };
         self.project = next;
         self.pre_edit = None;
-        self.needs_recalculate = true;
+        self.mark_inputs_changed();
         self.refresh_dirty();
     }
 
@@ -600,7 +770,7 @@ impl MaterialCutApp {
         self.selected_sheet = None;
         self.canvas_offset = egui::Vec2::ZERO;
         self.canvas_zoom = 1.0;
-        self.needs_recalculate = true;
+        self.mark_inputs_changed();
         self.new_project.open = false;
         self.project_path = None;
         self.project_dirty = true;
@@ -637,7 +807,7 @@ impl MaterialCutApp {
                 self.project = loaded.project;
                 self.calculation_result = None;
                 self.selected_sheet = None;
-                self.needs_recalculate = true;
+                self.mark_inputs_changed();
                 // A freshly opened project is the new baseline for both undo and "dirty".
                 self.history.clear();
                 self.pre_edit = None;
@@ -848,7 +1018,7 @@ impl MaterialCutApp {
             self.print_report();
         }
         if enter {
-            self.recalculate();
+            self.request_recalculate(ctx);
         }
         if esc {
             self.new_project.open = false;
@@ -941,6 +1111,8 @@ impl eframe::App for MaterialCutApp {
         self.refresh_window_title(ctx);
         self.handle_shortcuts(ctx);
         self.poll_busy_task(ctx);
+        self.poll_calc_task(ctx);
+        self.tick_calculation(ctx);
 
         // ---- Branded header ----
         egui::TopBottomPanel::top("header_bar")
@@ -1052,7 +1224,7 @@ impl eframe::App for MaterialCutApp {
                 });
                 ui.menu_button("Project", |ui| {
                     if ui.button("Calculate Now (Ctrl+Enter)").clicked() {
-                        self.recalculate();
+                        self.request_recalculate(ui.ctx());
                         ui.close_menu();
                     }
                     ui.checkbox(&mut self.auto_calculate, "Auto-calculate");
@@ -1119,6 +1291,13 @@ impl eframe::App for MaterialCutApp {
                     if let Some(task) = &self.busy_task {
                         ui.spinner();
                         ui.label(egui::RichText::new(&task.label).size(12.0).weak());
+                    } else if self.calc_task.is_some() {
+                        ui.spinner();
+                        ui.label(
+                            egui::RichText::new("Calculating layout...")
+                                .size(12.0)
+                                .weak(),
+                        );
                     } else {
                         let msg = egui::RichText::new(&self.status_message).size(12.0);
                         if self.status_is_error {
@@ -1489,8 +1668,10 @@ impl MaterialCutApp {
                         .clicked();
                     ui.checkbox(&mut self.auto_calculate, "Auto")
                         .on_hover_text("Recalculate automatically when inputs change");
-                    if clicked || (self.auto_calculate && self.needs_recalculate) {
-                        self.recalculate();
+                    // The automatic case is handled by `tick_calculation`, which
+                    // debounces; an explicit click should not wait for it.
+                    if clicked {
+                        self.request_recalculate(ui.ctx());
                     }
                 });
                 if self.needs_recalculate && !self.auto_calculate {
@@ -1728,7 +1909,7 @@ impl MaterialCutApp {
         });
 
         if changed {
-            self.needs_recalculate = true;
+            self.mark_inputs_changed();
             self.project_dirty = true;
         }
         ui.add_space(4.0);
@@ -2036,10 +2217,22 @@ impl MaterialCutApp {
     }
 
     fn render_results_panel(&mut self, ui: &mut egui::Ui) {
-        if self.calculation_result.is_none() {
-            self.recalculate();
-        }
         let Some(result) = self.calculation_result.take() else {
+            // No answer yet: either the first calculation is still running, or it
+            // failed and the status bar is already explaining why. Nothing is
+            // requested here - `tick_calculation` owns when a calculation starts.
+            ui.vertical_centered(|ui| {
+                ui.add_space(60.0);
+                if self.calc_task.is_some() {
+                    ui.spinner();
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new("Calculating layout...").weak());
+                } else if !self.status_is_error {
+                    ui.label(
+                        egui::RichText::new("Nothing calculated yet - press Calculate").weak(),
+                    );
+                }
+            });
             return;
         };
         let mut do_csv = false;
@@ -2377,7 +2570,7 @@ impl MaterialCutApp {
 
         self.calculation_result = Some(result);
         if do_recalc {
-            self.recalculate();
+            self.request_recalculate(ui.ctx());
         }
         if do_csv {
             self.export_csv();
@@ -3214,5 +3407,163 @@ mod tests {
             Some(PendingAction::OpenPath(p)) => assert_eq!(p, &PathBuf::from("somewhere.hgb")),
             other => panic!("expected the open to be held, got {:?}", other),
         }
+    }
+
+    // ---- calculation off the UI thread ----
+
+    /// Pump the poll loop until the worker reports back, so the test does not race it.
+    fn wait_for_calc(ctx: &egui::Context, app: &mut MaterialCutApp) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.calc_task.is_some() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            app.poll_calc_task(ctx);
+        }
+        assert!(app.calc_task.is_none(), "the worker should have finished");
+    }
+
+    /// A run started before the inputs changed again must not paint over the newer
+    /// answer. The id is the only thing distinguishing the two.
+    #[test]
+    fn a_superseded_calculation_is_discarded() {
+        let ctx = egui::Context::default();
+        let mut app = MaterialCutApp::default();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(calculate(&app.project)).expect("send");
+        app.calc_task = Some(CalcTask { id: 1, rx });
+        app.calc_seq = 2;
+
+        app.poll_calc_task(&ctx);
+
+        assert!(app.calc_task.is_none(), "the run is finished either way");
+        assert!(
+            app.calculation_result.is_none(),
+            "a stale answer must not be applied"
+        );
+    }
+
+    #[test]
+    fn the_current_calculation_is_applied() {
+        let ctx = egui::Context::default();
+        let mut app = MaterialCutApp::default();
+        app.needs_recalculate = true;
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(calculate(&app.project)).expect("send");
+        app.calc_task = Some(CalcTask { id: 7, rx });
+        app.calc_seq = 7;
+
+        app.poll_calc_task(&ctx);
+
+        assert!(app.calculation_result.is_some(), "the answer is adopted");
+        assert!(!app.needs_recalculate, "results are now current");
+    }
+
+    #[test]
+    fn an_explicit_request_covers_the_pending_change() {
+        let ctx = egui::Context::default();
+        let mut app = MaterialCutApp::default();
+        app.mark_inputs_changed();
+
+        app.request_recalculate(&ctx);
+
+        assert!(app.calc_task.is_some(), "a worker was started");
+        assert!(
+            !app.needs_recalculate,
+            "the snapshot taken is what is being computed"
+        );
+        assert_eq!(app.calc_seq, 1);
+    }
+
+    /// End-to-end through the real channel, because the tests above only prove the
+    /// state machine and could pass with a worker that never sends anything.
+    #[test]
+    fn a_background_calculation_reaches_the_ui() {
+        let ctx = egui::Context::default();
+        let mut app = MaterialCutApp::default();
+        app.project = project_with_qty(4);
+        app.mark_inputs_changed();
+
+        app.request_recalculate(&ctx);
+        wait_for_calc(&ctx, &mut app);
+
+        assert!(app.calculation_result.is_some(), "the answer landed");
+        assert!(!app.needs_recalculate);
+    }
+
+    /// Each run allocates the packer's working set, so overlapping runs would
+    /// multiply peak memory to produce an answer that is already stale.
+    #[test]
+    fn a_request_during_a_run_waits_instead_of_starting_a_second_worker() {
+        let ctx = egui::Context::default();
+        let mut app = MaterialCutApp::default();
+
+        app.request_recalculate(&ctx);
+        assert_eq!(app.calc_seq, 1, "the first request started a run");
+
+        app.request_recalculate(&ctx);
+
+        assert!(app.calc_wanted, "the second request is remembered");
+        assert_eq!(app.calc_seq, 1, "but no second worker was started");
+    }
+
+    #[test]
+    fn a_queued_request_runs_after_the_current_one_finishes() {
+        let ctx = egui::Context::default();
+        let mut app = MaterialCutApp::default();
+        app.request_recalculate(&ctx);
+        app.request_recalculate(&ctx);
+
+        wait_for_calc(&ctx, &mut app);
+        assert!(app.calc_wanted, "still queued after the first run");
+        app.tick_calculation(&ctx);
+
+        assert!(app.calc_task.is_some(), "the queued request starts now");
+        assert_eq!(app.calc_seq, 2);
+        wait_for_calc(&ctx, &mut app);
+    }
+
+    #[test]
+    fn auto_calculate_waits_for_the_input_to_settle() {
+        let ctx = egui::Context::default();
+        let mut app = MaterialCutApp::default();
+        app.auto_calculate = true;
+        app.calculation_result = Some(calculate(&app.project));
+        app.mark_inputs_changed();
+
+        app.tick_calculation(&ctx);
+
+        assert!(app.calc_task.is_none(), "the debounce has not expired yet");
+        assert!(app.needs_recalculate, "still stale, still pending");
+    }
+
+    #[test]
+    fn with_auto_off_a_stale_result_is_left_alone() {
+        let ctx = egui::Context::default();
+        let mut app = MaterialCutApp::default();
+        app.auto_calculate = false;
+        app.calculation_result = Some(calculate(&app.project));
+        app.mark_inputs_changed();
+
+        app.tick_calculation(&ctx);
+
+        assert!(app.calc_task.is_none(), "no background work");
+        assert!(app.needs_recalculate, "the user is told results are stale");
+    }
+
+    /// With auto off, a project that has never been calculated still gets a first
+    /// answer - otherwise opening a file would show an empty canvas.
+    #[test]
+    fn a_missing_result_is_filled_in_even_with_auto_off() {
+        let ctx = egui::Context::default();
+        let mut app = MaterialCutApp::default();
+        app.auto_calculate = false;
+        app.calculation_result = None;
+        app.mark_inputs_changed();
+        app.inputs_changed_at = None; // long settled
+
+        app.tick_calculation(&ctx);
+
+        assert!(app.calc_task.is_some(), "the first answer must be produced");
     }
 }
