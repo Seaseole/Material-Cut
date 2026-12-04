@@ -1,0 +1,19 @@
+/target
+/dist
+**/*.rs.bk
+*.pdb
+build.log
+
+# Alternate cargo target dirs left over from earlier builds
+/tb5
+/tb6
+/tbuild
+
+# Built binary at the repository root
+/material-cut.exe
+
+# Save backups
+*.hgb.bak
+
+# Local assistant/workspace state (not source)
+/.workbuddy-ai
