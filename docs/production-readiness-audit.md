@@ -17,16 +17,30 @@
 | P0-1 one-command gate | **Done** — `cargo xtask ci`: fmt, clippy `-D warnings`, tests |
 | P0-3 dirty guard + single instance | **Done** — modal guard on every replacing path, named mutex |
 | P0-4 undo/redo | **Done** — bounded snapshot history, frame-level capture |
+| P1-1 input validation | **Done** — `Project::validate()` at every boundary, model-level caps |
+| P1-2 threaded calculate | **Done** — one worker, queued requests, debounced auto-calc |
 
-Test count: 35 → 50. All eleven commits are on `master`, baseline is `43403a8`.
+Test count: 35 → 68. All fifteen commits are on `master`, baseline is `43403a8`.
 
 **Phase 1 (the safety net) is complete**, including the gate. The 58 clippy warnings are
 gone, the tree is rustfmt-clean, and `cargo xtask ci` is the single definition of green
-locally and in CI. What remains is Phase 2 (input validation, threaded calculate).
+locally and in CI. **Phase 2 (don't freeze, don't trust the file) is complete too**: a
+crafted `.hgb` can no longer OOM the packer, and the layout calculation no longer blocks
+the window.
+
+The one thing Phase 2 did *not* touch is the algorithm itself. `find_empty_rectangles`
+still allocates two `(2n)²` grids and marks them `O(n³)` — the caps stop a hostile file
+from reaching that wall, but a legitimately large job still hits it. That is P1-3, and it
+needs a real-project corpus before anyone changes the numbers it produces.
 
 ---
 
-## 0. Summary
+## 0. Summary (as found)
+
+*Sections 0–4 record the state of the code before any of this work; they are kept as the
+diagnosis that justified the plan, not as a description of `master` today. Read the Progress
+table above for what is actually true now, and the "As built" notes under P1-1 and P1-2 for
+where the implementation departed from the plan.*
 
 Material Cut is a working, shipping desktop product: it has a real file format, a
 versioned schema with a migration path, branded exports in five formats, an installer,
@@ -403,6 +417,15 @@ user. Set them an order of magnitude above the UI limit, return a specific error
 naming the limit, and add a test with a file *just* under each cap. Fuzzing needs a nightly
 toolchain and a separate target — do not put it in the main CI gate, run it on a schedule.
 
+**As built.** The caps and `validate()` landed as planned, and the UI clamps now read the
+same `model.rs` constants so there is one number in one place. The `cargo-fuzz` target did
+*not*: it needs a nightly toolchain and a separate build, which the stable-only gate cannot
+carry. Instead `hgb.rs` has a deterministic mutation test (300 byte flips plus truncations
+over a real container, 200 random buffers) driven by a xorshift PRNG, which runs in the
+normal suite in milliseconds. It is a weaker oracle than coverage-guided fuzzing — it cannot
+find a path the seed does not reach — but it is a real one, and it runs on every commit
+rather than on a schedule nobody watches. Adding `cargo-fuzz` on top remains worthwhile.
+
 ---
 
 ### P1-2 · Move calculation off the UI thread
@@ -431,6 +454,23 @@ for tests.
 result). Out-of-order results are the classic bug: stamp each request with a monotonically
 increasing id and discard stale replies. Debouncing makes "the number changed" feel laggy
 if set too high; 200–300 ms is the usual sweet spot.
+
+**As built.** Clone, monotonic id and a 250 ms debounce, as predicted. Two departures:
+
+- **No cancel button, and no supersede.** A second request while one is running is *queued*,
+  not started. Each run allocates the packer's working set, so overlapping runs would
+  multiply peak memory to produce an answer that is already stale by the time it lands. One
+  worker at a time is the invariant, which makes the memory ceiling a property of the
+  algorithm (P1-3) rather than of how fast the user clicks. Cancel becomes meaningful once
+  P1-3 makes a run take seconds instead of milliseconds; today it would be a button that
+  never has anything to cancel.
+- **No progress channel.** `calculate` is a single call with no interior checkpoints, so
+  "progress" would be a spinner pretending to be a percentage. The status bar shows a
+  spinner and the canvas stays live, which is the honest version of the same information.
+
+`recalculate()` survives as the synchronous path for the export code, which cannot open a
+save dialog until it holds a result. Both paths share `apply_calculation`, so they cannot
+drift in what they report or in how they update the sheet selection.
 
 ---
 
@@ -572,11 +612,15 @@ field addition does not break startup.
 
 | Phase | Items | Why now | Exit criteria |
 |---|---|---|---|
-| **1 · Safety net** (1–2 weeks) | P0-1 git + gate · P0-2 durable save · P0-3 dirty guard + single instance · P0-4 undo · P0-5 crash capture | These are the gaps that lose data and hide bugs. All are small, none change the algorithm, and together they make every later change safe to attempt. | `cargo ci` green; killing the process mid-edit loses nothing; Ctrl+Z works; a forced panic produces a log file with a backtrace. |
-| **2 · Harden the boundary** (1 week) | P1-1 validation + fuzz · P1-2 threaded calculate | Input is hostile and the UI freezes. Both are contained, local changes with clear tests. | A 4-billion-quantity file is rejected with a message; auto-calculate on a 5,000-part project never blocks a frame. |
+| **1 · Safety net** — *done* | P0-1 git + gate · P0-2 durable save · P0-3 dirty guard + single instance · P0-4 undo · P0-5 crash capture | These are the gaps that lose data and hide bugs. All are small, none change the algorithm, and together they make every later change safe to attempt. | `cargo ci` green; killing the process mid-edit loses nothing; Ctrl+Z works; a forced panic produces a log file with a backtrace. |
+| **2 · Harden the boundary** — *done* | P1-1 validation + fuzz · P1-2 threaded calculate | Input is hostile and the UI freezes. Both are contained, local changes with clear tests. | A 4-billion-quantity file is rejected with a message; auto-calculate on a 5,000-part project never blocks a frame. |
 | **3 · Scale the algorithm** (1–2 weeks) | P1-3 empty-space rewrite | Only worth doing once P1-2 makes the freeze visible rather than fatal, and once a corpus exists to prove the numbers did not move. | 50,000 cuts/sheet under 100 MB and under 1 s; differential test vs. the old implementation on 1,000 random projects. |
 | **4 · Structure** (optional, 3–6 weeks) | P1-4 command layer · P2-1 crate split | Only if the product has a multi-year horizon. Sequence strictly after phases 1–3. | A CLI can run `calc` headless on a `.hgb`; `ui.rs` under 1,000 lines. |
 | **5 · Distribution** (as needed) | P2-2 signing · P2-3 settings | Driven by adoption, not by code health. | Installer passes SmartScreen; preferences survive restart. |
+
+Phase 3 is now the only item standing between this and a genuinely scalable tool, and it is
+also the only one that can silently change the numbers users make purchasing decisions from.
+Start it by collecting real projects, not by rewriting the packer.
 
 **If only one week is available:** P0-1, P0-2, P0-3, P0-5. Skip undo. Those four are
 ~260 lines and they convert the app from "loses work silently" to "does not lose work
@@ -595,9 +639,9 @@ Copy to `docs/architecture.md` once the open rows are confirmed.
 |---|---|---|
 | Kind of app | Document editor (with utility flavour) | The `.hgb` file is the artifact the user keeps |
 | Is there a file? | Yes — `.hgb` (magic `89 HGB`, v1, CRC per section); legacy `.ron` read-only | Already implemented and well designed |
-| Undo | **`TODO(verify)` — proposed: on, snapshot history, 100 steps** | Skill: expected wherever users edit; snapshots make it nearly free |
+| Undo | **On** — snapshot history, 100 steps / 32 MB, frame-level capture, 600 ms coalesce | Skill: expected wherever users edit; snapshots make it nearly free. Frame-level capture means a new edit site cannot forget to record |
 | Where the state lives | In memory, saved as a whole | Correct at KB–MB scale; revisit only if files exceed ~50 MB |
-| Slow work | Exports: worker thread (`BusyTask`). **Calculate: `TODO(verify)` — proposed: worker thread + 250 ms debounce** | Current inconsistency is the freeze |
+| Slow work | Both on worker threads: exports via `BusyTask`, calculate via `CalcTask` (one at a time, queued, 250 ms debounce) | The freeze was the inconsistency, and it is now closed |
 | Async / network | None, and keep it that way | No `tokio` in the app; not needed |
 | Live data | None | N/A |
 | Windows | One | Settled |
