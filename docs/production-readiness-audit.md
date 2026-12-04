@@ -7,6 +7,21 @@
 
 ---
 
+## Progress
+
+| Item | Status |
+|---|---|
+| P0-1 version control | **Done** — `git init`, baseline commit, `.gitattributes` |
+| P0-2 durable save + backup | **Done** — `fsync`, parent-dir sync, `<name>.bak` |
+| P0-5 crash capture + log file | **Done** — rotating log, panic hook, dialog |
+| P0-1 one-command gate | **Not started** — 33 pre-existing warnings block `-D warnings`; needs a cleanup pass first |
+| P0-3 dirty guard + single instance | Not started |
+| P0-4 undo/redo | Not started |
+
+Test count: 35 → 39. All four commits are on `master`, baseline is `43403a8`.
+
+---
+
 ## 0. Summary
 
 Material Cut is a working, shipping desktop product: it has a real file format, a
