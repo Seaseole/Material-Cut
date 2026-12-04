@@ -414,8 +414,30 @@ fn build_sheet_result(
     }
 }
 
+/// First column whose right edge lies strictly past `x1`.
+///
+/// The left half of the cell-overlap test, solved by binary search instead of by
+/// walking every column: `xs[r + 1] > x1 + 1e-9`. `xs` is ascending, so the count
+/// of leading entries that are still at or below `x1` is exactly that index.
+fn first_column_past(xs: &[f64], x1: f64) -> usize {
+    xs[1..].partition_point(|v| *v <= x1 + 1e-9)
+}
+
+/// Last column whose left edge lies strictly before `x2`, or `None` if there is
+/// no such column. The right half of the same overlap test.
+fn last_column_before(xs: &[f64], x2: f64) -> Option<usize> {
+    xs.partition_point(|v| *v < x2 - 1e-9).checked_sub(1)
+}
+
 /// Find empty rectangles in a stock sheet given placed cuts
 /// Ported from CutWize's findEmptyRectangles JavaScript function
+///
+/// Coordinate compression plus a greedy tiling: the sheet is cut into a grid at
+/// every cut boundary, the covered cells are marked, and the remaining cells are
+/// merged into axis-aligned rectangles top-to-bottom, left-to-right. The tiling
+/// is the product's definition of "waste" and "offcut", so any rewrite must
+/// reproduce it exactly - see the differential test against
+/// `find_empty_rectangles_reference`.
 fn find_empty_rectangles(
     cuts: &[Rect],
     stock_width: f64,
@@ -464,30 +486,45 @@ fn find_empty_rectangles(
         })
         .collect();
 
-    // Mark occupied cells
+    // Mark occupied cells.
+    //
+    // A cell is occupied when a cut strictly overlaps its open interior. The
+    // obvious way to decide that is one test per cell per cut, which is O(n^3)
+    // and was the algorithm's whole scalability wall. Instead, for each band,
+    // collect the column range every cut covering that band spans and resolve
+    // them with a difference array: one pass per band, O(n^2) overall.
+    let cols = l - 1;
+    let mut diff = vec![0i32; cols + 1];
     for e in 0..c - 1 {
-        let t = ys[e];
-        let n = ys[e + 1];
-        if (n - t) <= 1e-9 {
+        let (band_top, band_bottom) = (ys[e], ys[e + 1]);
+        if (band_bottom - band_top) <= 1e-9 {
             occupied[e].fill(true);
             continue;
         }
-        for r in 0..l - 1 {
-            let i = xs[r];
-            let a = xs[r + 1];
-            if (a - i) <= 1e-9 {
-                occupied[e][r] = true;
+        diff.fill(0);
+        for cut in &normalized {
+            // The band must be strictly inside the cut's vertical span, with the
+            // same slack the per-cell test used.
+            if cut.y1 >= band_bottom - 1e-9 || cut.y2 <= band_top + 1e-9 {
                 continue;
             }
-            let mut s = false;
-            for cut in &normalized {
-                if cut.x1 < a - 1e-9 && cut.x2 > i + 1e-9 && cut.y1 < n - 1e-9 && cut.y2 > t + 1e-9
-                {
-                    s = true;
-                    break;
-                }
+            let lo = first_column_past(&xs, cut.x1);
+            let Some(hi) = last_column_before(&xs, cut.x2) else {
+                continue;
+            };
+            let (lo, hi) = (lo.min(cols), hi.min(cols - 1));
+            if lo > hi {
+                continue;
             }
-            occupied[e][r] = s;
+            diff[lo] += 1;
+            diff[hi + 1] -= 1;
+        }
+        let row = &mut occupied[e];
+        let mut run = 0i32;
+        for r in 0..cols {
+            run += diff[r];
+            // Zero-width cells are occupied outright: there is no open interior.
+            row[r] = run > 0 || (xs[r + 1] - xs[r]) <= 1e-9;
         }
     }
 
@@ -538,6 +575,139 @@ fn find_empty_rectangles(
     }
 
     // Filter by minimum dimension
+    let mut result: Vec<Rect> = Vec::new();
+    for rect in merged {
+        if rect.width >= min_dimension && rect.height >= min_dimension {
+            result.push(rect);
+        }
+    }
+
+    result
+}
+
+/// The original O(n^3) occupancy build, kept as the oracle for the differential
+/// test.
+///
+/// The tiling below it is the product's definition of waste and offcut, so the
+/// optimisation is only allowed to change the cost, never the answer. Comparing
+/// against a preserved copy is a stronger check than a hand-written expectation:
+/// it covers every layout the generator can produce, including the degenerate
+/// ones, without anyone having to reason about them.
+#[cfg(test)]
+fn find_empty_rectangles_reference(
+    cuts: &[Rect],
+    stock_width: f64,
+    stock_height: f64,
+    min_dimension: f64,
+) -> Vec<Rect> {
+    let mut xs: Vec<f64> = vec![0.0, stock_width];
+    let mut ys: Vec<f64> = vec![0.0, stock_height];
+
+    for cut in cuts {
+        let x1 = cut.x.max(0.0).min(stock_width);
+        let x2 = (cut.x + cut.width).max(0.0).min(stock_width);
+        let y1 = cut.y.max(0.0).min(stock_height);
+        let y2 = (cut.y + cut.height).max(0.0).min(stock_height);
+        xs.push(x1);
+        xs.push(x2);
+        ys.push(y1);
+        ys.push(y2);
+    }
+
+    xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    ys.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    xs.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    ys.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+
+    let c = ys.len();
+    let l = xs.len();
+
+    if c <= 1 || l <= 1 {
+        return Vec::new();
+    }
+
+    let mut occupied: Vec<Vec<bool>> = vec![vec![false; l - 1]; c - 1];
+
+    let normalized: Vec<NormRect> = cuts
+        .iter()
+        .map(|cut| NormRect {
+            x1: cut.x.max(0.0).min(stock_width),
+            y1: cut.y.max(0.0).min(stock_height),
+            x2: (cut.x + cut.width).max(0.0).min(stock_width),
+            y2: (cut.y + cut.height).max(0.0).min(stock_height),
+        })
+        .collect();
+
+    for e in 0..c - 1 {
+        let t = ys[e];
+        let n = ys[e + 1];
+        if (n - t) <= 1e-9 {
+            occupied[e].fill(true);
+            continue;
+        }
+        for r in 0..l - 1 {
+            let i = xs[r];
+            let a = xs[r + 1];
+            if (a - i) <= 1e-9 {
+                occupied[e][r] = true;
+                continue;
+            }
+            let mut s = false;
+            for cut in &normalized {
+                if cut.x1 < a - 1e-9 && cut.x2 > i + 1e-9 && cut.y1 < n - 1e-9 && cut.y2 > t + 1e-9
+                {
+                    s = true;
+                    break;
+                }
+            }
+            occupied[e][r] = s;
+        }
+    }
+
+    let mut covered: Vec<Vec<bool>> = vec![vec![false; l - 1]; c - 1];
+    let mut merged: Vec<Rect> = Vec::new();
+
+    for e in 0..c - 1 {
+        let mut t: i32 = -1;
+        for n in 0..l {
+            if n < l - 1 && !occupied[e][n] && !covered[e][n] {
+                if t == -1 {
+                    t = n as i32;
+                }
+            } else if t != -1 {
+                let r_start = t as usize;
+                let c_end = n - 1;
+
+                let mut a = e;
+                for tt in (e + 1)..(c - 1) {
+                    let mut all_free = true;
+                    for nn in r_start..=c_end {
+                        if occupied[tt][nn] || covered[tt][nn] {
+                            all_free = false;
+                            break;
+                        }
+                    }
+                    if !all_free {
+                        break;
+                    }
+                    a = tt;
+                }
+
+                merged.push(Rect {
+                    x: xs[r_start],
+                    y: ys[e],
+                    width: xs[c_end + 1] - xs[r_start],
+                    height: ys[a + 1] - ys[e],
+                });
+
+                for row in &mut covered[e..=a] {
+                    row[r_start..=c_end].fill(true);
+                }
+                t = -1;
+            }
+        }
+    }
+
     let mut result: Vec<Rect> = Vec::new();
     for rect in merged {
         if rect.width >= min_dimension && rect.height >= min_dimension {
@@ -890,5 +1060,186 @@ mod tests {
         }];
         let empty = find_empty_rectangles(&cuts, 1000.0, 1000.0, 50.0);
         assert!(!empty.is_empty());
+    }
+
+    // ---- differential test: the optimisation may change the cost, not the answer
+
+    /// Deterministic xorshift; a seed reproduces a failure exactly.
+    fn rng(state: &mut u64) -> u64 {
+        let mut x = *state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *state = x;
+        x
+    }
+
+    fn rng_f64(state: &mut u64, lo: f64, hi: f64) -> f64 {
+        let unit = (rng(state) >> 11) as f64 / (1u64 << 53) as f64;
+        lo + unit * (hi - lo)
+    }
+
+    /// Layouts that are legal, and layouts that are not.
+    ///
+    /// The degenerate cases are the point: zero-size cuts, cuts touching or
+    /// crossing the sheet edge, cuts sharing an edge exactly, duplicates, and
+    /// cuts that overlap each other. A packer never produces overlapping cuts,
+    /// but `find_empty_rectangles` is a geometry function and must not care.
+    fn adversarial_layout(seed: u64) -> (Vec<Rect>, f64, f64) {
+        let mut st = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let w = rng_f64(&mut st, 100.0, 3000.0);
+        let h = rng_f64(&mut st, 100.0, 3000.0);
+        let count = (rng(&mut st) % 12) as usize;
+        let mut cuts = Vec::with_capacity(count);
+        for _ in 0..count {
+            let x = rng_f64(&mut st, -50.0, w + 50.0);
+            let y = rng_f64(&mut st, -50.0, h + 50.0);
+            // Occasionally snap a coordinate onto the sheet edge or onto zero, to
+            // hit the touching-and-straddling cases that plain noise never does.
+            let x = match rng(&mut st) % 6 {
+                0 => 0.0,
+                1 => w,
+                _ => x,
+            };
+            let y = match rng(&mut st) % 6 {
+                0 => 0.0,
+                1 => h,
+                _ => y,
+            };
+            let cw = match rng(&mut st) % 8 {
+                0 => 0.0, // zero width
+                _ => rng_f64(&mut st, 0.0, w),
+            };
+            let ch = match rng(&mut st) % 8 {
+                0 => 0.0,
+                _ => rng_f64(&mut st, 0.0, h),
+            };
+            cuts.push(Rect {
+                x,
+                y,
+                width: cw,
+                height: ch,
+            });
+        }
+        if count > 1 && rng(&mut st).is_multiple_of(4) {
+            // A duplicate, so the dedup path is exercised too.
+            cuts.push(cuts[0]);
+        }
+        (cuts, w, h)
+    }
+
+    #[test]
+    fn the_optimised_scan_agrees_with_the_original_on_random_layouts() {
+        for seed in 0..2_000u64 {
+            let (cuts, w, h) = adversarial_layout(seed);
+            let fast = find_empty_rectangles(&cuts, w, h, 0.5);
+            let slow = find_empty_rectangles_reference(&cuts, w, h, 0.5);
+            assert_eq!(
+                fast,
+                slow,
+                "seed {} disagreed: {} cuts on {}x{}",
+                seed,
+                cuts.len(),
+                w,
+                h
+            );
+        }
+    }
+
+    #[test]
+    fn the_optimised_scan_agrees_with_the_original_on_a_dense_shelf() {
+        // The shape the packer actually produces: full shelves, kerf gaps, one
+        // part size. Random layouts rarely cover this, and it is the case that
+        // decides what users see.
+        for seed in 0..200u64 {
+            let mut st = seed.wrapping_mul(0x2545_F491_4F6C_DD1D) | 1;
+            let (w, h) = (2440.0, 1220.0);
+            let kerf = [0.0, 3.0, 4.0][(rng(&mut st) % 3) as usize];
+            let mut cuts = Vec::new();
+            let mut y = 0.0;
+            while y < h {
+                let ph = 50.0 + rng_f64(&mut st, 0.0, 400.0);
+                if y + ph > h {
+                    break;
+                }
+                let mut x = 0.0;
+                while x < w {
+                    let pw = 50.0 + rng_f64(&mut st, 0.0, 700.0);
+                    if x + pw > w {
+                        break;
+                    }
+                    cuts.push(Rect {
+                        x,
+                        y,
+                        width: pw,
+                        height: ph,
+                    });
+                    x += pw + kerf;
+                }
+                y += ph + kerf;
+            }
+            let fast = find_empty_rectangles(&cuts, w, h, 0.5);
+            let slow = find_empty_rectangles_reference(&cuts, w, h, 0.5);
+            assert_eq!(fast, slow, "seed {} disagreed on a shelf layout", seed);
+        }
+    }
+
+    /// Where the scan stops being usable. Not part of the gate - run it by hand
+    /// after touching `find_empty_rectangles`:
+    /// `cargo test --release benchmark_empty_rectangle_scan -- --ignored --nocapture`
+    #[test]
+    #[ignore = "timing probe, run by hand"]
+    fn benchmark_empty_rectangle_scan() {
+        let (w, h) = (2440.0, 1220.0);
+        for (label, n, make) in [
+            // Realistic: full shelves of ordinary parts. The old loop exits on the
+            // first covering cut for most cells, so this is its good case.
+            (
+                "dense shelf",
+                4_000usize,
+                &(|i: usize| Rect {
+                    x: (i % 40) as f64 * 60.0,
+                    y: (i / 40) as f64 * 40.0,
+                    width: 55.0,
+                    height: 35.0,
+                }) as &dyn Fn(usize) -> Rect,
+            ),
+            // Its bad case: many small cuts at all-distinct coordinates, so the
+            // compressed grid really is (2n)^2 and most cells are free.
+            (
+                "scattered",
+                1_000usize,
+                &(|i: usize| {
+                    let scatter =
+                        |k: usize| ((k.wrapping_mul(2_654_435_761) % 100_003) as f64) / 100_003.0;
+                    Rect {
+                        x: scatter(i) * (2440.0 - 8.0),
+                        y: scatter(i + 7919) * (1220.0 - 8.0),
+                        width: 4.0,
+                        height: 4.0,
+                    }
+                }) as &dyn Fn(usize) -> Rect,
+            ),
+        ] {
+            let cuts: Vec<Rect> = (0..n).map(make).collect();
+
+            let t = Instant::now();
+            let fast = find_empty_rectangles(&cuts, w, h, 0.5);
+            let fast_ms = t.elapsed().as_secs_f64() * 1000.0;
+
+            let t = Instant::now();
+            let slow = find_empty_rectangles_reference(&cuts, w, h, 0.5);
+            let slow_ms = t.elapsed().as_secs_f64() * 1000.0;
+
+            assert_eq!(fast.len(), slow.len(), "{} n={} disagreed", label, n);
+            eprintln!(
+                "{:<13} n={:>5}  new={:>9.2} ms  old={:>10.2} ms  speedup={:>8.1}x",
+                label,
+                n,
+                fast_ms,
+                slow_ms,
+                slow_ms / fast_ms.max(0.000_001)
+            );
+        }
     }
 }

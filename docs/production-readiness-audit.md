@@ -19,8 +19,9 @@
 | P0-4 undo/redo | **Done** — bounded snapshot history, frame-level capture |
 | P1-1 input validation | **Done** — `Project::validate()` at every boundary, model-level caps |
 | P1-2 threaded calculate | **Done** — one worker, queued requests, debounced auto-calc |
+| P1-3 empty-space scan | **Partial** — O(n³) → O(n²) time, exact output preserved; memory still O(n²) |
 
-Test count: 35 → 68. All fifteen commits are on `master`, baseline is `43403a8`.
+Test count: 35 → 70. All sixteen commits are on `master`, baseline is `43403a8`.
 
 **Phase 1 (the safety net) is complete**, including the gate. The 58 clippy warnings are
 gone, the tree is rustfmt-clean, and `cargo xtask ci` is the single definition of green
@@ -29,9 +30,10 @@ crafted `.hgb` can no longer OOM the packer, and the layout calculation no longe
 the window.
 
 The one thing Phase 2 did *not* touch is the algorithm itself. `find_empty_rectangles`
-still allocates two `(2n)²` grids and marks them `O(n³)` — the caps stop a hostile file
-from reaching that wall, but a legitimately large job still hits it. That is P1-3, and it
-needs a real-project corpus before anyone changes the numbers it produces.
+still allocates two `(2n)²` grids — the caps stop a hostile file from reaching that wall, but
+a legitimately large job still hits it. That is P1-3: **half done**. The `O(n³)` marking loop
+is now `O(n²)` with identical output (verified differentially), which is a 22–63× speedup;
+the memory is still `O(n²)`, so the 50,000-cuts target still needs the sparse rewrite.
 
 ---
 
@@ -505,6 +507,34 @@ output for existing files if the difference matters, and validate against a corp
 projects before shipping. If the corpus is not available, do P1-2 first and treat this as
 optional — the freeze is the bigger problem.
 
+**As built — the cheap half, with the expensive half still open.** The `O(n³)` marking loop
+is gone. It was testing every grid cell against every cut; it now walks each band once and
+resolves the covering cuts with a difference array, so marking is `O(n²)` with a small
+constant. **The tiling and the coordinate set are untouched, so the output is byte-identical
+by construction**, and a differential test against a preserved copy of the original confirms
+it on 2,000 adversarial random layouts plus 200 dense shelf layouts. No user-visible number
+moved, so the version-bump risk above did not materialise.
+
+Measured (`cargo test --release benchmark_empty_rectangle_scan -- --ignored --nocapture`):
+
+| Layout | n | Before | After | Speedup |
+|---|---|---|---|---|
+| Dense shelf (realistic) | 4,000 | 20.6 ms | 0.92 ms | 22× |
+| Scattered, all-distinct coordinates | 1,000 | 3,669 ms | 58 ms | 63× |
+
+What is **not** fixed: memory is still `O((2n)²)` — two `Vec<Vec<bool>>` of `(2n)²` cells,
+one byte per cell — and the tiling walk still visits every cell, so time is `O(n²)`. At
+n = 10,000 scattered cuts that is ~800 MB and ~6 s: better than an immediate OOM, still not
+usable. Getting to the 50,000-cuts exit criterion needs the sparse rewrite this section
+originally described (free-rectangle list, no grid), which is a different and much riskier
+change — it must reproduce the greedy tiling exactly, and the differential harness now
+exists to prove whether it does.
+
+The practical ceiling today is a few thousand cuts per sheet, which no real glass job
+approaches; the caps from P1-1 do not bound cuts-per-sheet, so a hostile file with 10,000
+sub-millimetre parts can still reach the wall. A minimum part size would close that, but it
+is a product decision, not a technical one.
+
 ---
 
 ### P1-4 · Extract a command layer
@@ -614,7 +644,7 @@ field addition does not break startup.
 |---|---|---|---|
 | **1 · Safety net** — *done* | P0-1 git + gate · P0-2 durable save · P0-3 dirty guard + single instance · P0-4 undo · P0-5 crash capture | These are the gaps that lose data and hide bugs. All are small, none change the algorithm, and together they make every later change safe to attempt. | `cargo ci` green; killing the process mid-edit loses nothing; Ctrl+Z works; a forced panic produces a log file with a backtrace. |
 | **2 · Harden the boundary** — *done* | P1-1 validation + fuzz · P1-2 threaded calculate | Input is hostile and the UI freezes. Both are contained, local changes with clear tests. | A 4-billion-quantity file is rejected with a message; auto-calculate on a 5,000-part project never blocks a frame. |
-| **3 · Scale the algorithm** (1–2 weeks) | P1-3 empty-space rewrite | Only worth doing once P1-2 makes the freeze visible rather than fatal, and once a corpus exists to prove the numbers did not move. | 50,000 cuts/sheet under 100 MB and under 1 s; differential test vs. the old implementation on 1,000 random projects. |
+| **3 · Scale the algorithm** — *half done* | P1-3 empty-space rewrite | Only worth doing once P1-2 makes the freeze visible rather than fatal, and once a corpus exists to prove the numbers did not move. | 50,000 cuts/sheet under 100 MB and under 1 s; differential test vs. the old implementation on 1,000 random projects. |
 | **4 · Structure** (optional, 3–6 weeks) | P1-4 command layer · P2-1 crate split | Only if the product has a multi-year horizon. Sequence strictly after phases 1–3. | A CLI can run `calc` headless on a `.hgb`; `ui.rs` under 1,000 lines. |
 | **5 · Distribution** (as needed) | P2-2 signing · P2-3 settings | Driven by adoption, not by code health. | Installer passes SmartScreen; preferences survive restart. |
 
