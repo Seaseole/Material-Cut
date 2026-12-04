@@ -24,6 +24,15 @@ png = "0.17"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+# Named mutex for the single-instance guard. The crate is already in the tree via
+# rfd, so this only enables the modules the guard needs.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Threading",
+] }
+
 [profile.release]
 opt-level = 3
 lto = true

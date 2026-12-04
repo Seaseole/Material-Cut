@@ -164,6 +164,27 @@ pub struct MaterialCutApp {
     recent_cards: HashMap<PathBuf, Option<RecentCard>>,
     /// File passed on the command line (double-click in Explorer), opened on the first frame
     pending_open: Option<PathBuf>,
+    /// An action that would replace the project, held back until the user decides
+    /// what to do with unsaved changes.
+    pending_confirm: Option<PendingAction>,
+    /// Set once the user has agreed to close, so the close request goes through.
+    exit_confirmed: bool,
+}
+
+/// Something the user asked for that would throw away the current project.
+///
+/// Nothing here is destructive on its own: `request` only performs it once the
+/// project is saved or the user has explicitly discarded it.
+#[derive(Clone, Debug)]
+enum PendingAction {
+    /// Show the Open dialog, then load whatever is picked
+    OpenDialog,
+    /// Load a known path (recent-projects gallery)
+    OpenPath(PathBuf),
+    /// Show the New Project dialog
+    NewProject,
+    /// Close the window
+    Exit,
 }
 
 /// One entry of the recent-projects gallery on the welcome screen.
@@ -205,6 +226,8 @@ impl Default for MaterialCutApp {
             recent: crate::recent::load(),
             recent_cards: HashMap::new(),
             pending_open: None,
+            pending_confirm: None,
+            exit_confirmed: false,
         }
     }
 }
@@ -353,7 +376,37 @@ impl MaterialCutApp {
         self.project_dirty = true;
     }
 
+    // ---------------------------------------------------------------- unsaved changes
+
+    /// Run `action` now, or hold it back until the user decides about unsaved work.
+    ///
+    /// Every path that replaces the in-memory project goes through here. The
+    /// destructive bodies are named `*_now` and are called from nowhere else, so a new
+    /// entry point has to make a deliberate choice rather than silently bypassing this.
+    fn request(&mut self, action: PendingAction) {
+        if self.project_dirty {
+            self.pending_confirm = Some(action);
+        } else {
+            self.perform(action);
+        }
+    }
+
+    fn perform(&mut self, action: PendingAction) {
+        match action {
+            PendingAction::OpenDialog => self.open_project_file_now(),
+            PendingAction::OpenPath(path) => self.open_path(path),
+            PendingAction::NewProject => self.open_new_project_dialog_now(),
+            // The close itself is sent from `update`, so the window cannot disappear
+            // from under the confirmation dialog.
+            PendingAction::Exit => self.exit_confirmed = true,
+        }
+    }
+
     fn open_new_project_dialog(&mut self) {
+        self.request(PendingAction::NewProject);
+    }
+
+    fn open_new_project_dialog_now(&mut self) {
         self.new_project = NewProjectDraft {
             open: true,
             unit: self.project.unit_system,
@@ -379,6 +432,10 @@ impl MaterialCutApp {
     }
 
     fn open_project_file(&mut self) {
+        self.request(PendingAction::OpenDialog);
+    }
+
+    fn open_project_file_now(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("HighBlossom Glass Project", &["hgb"])
             .add_filter("Legacy RON Project", &["ron"])
@@ -431,40 +488,52 @@ impl MaterialCutApp {
 
     /// Ctrl+S / Save: writes back to the current file when the project came
     /// from (or was already saved to) disk, otherwise asks where to save.
-    fn save_project_file(&mut self) {
+    ///
+    /// Returns whether the project actually reached the disk. The unsaved-changes
+    /// prompt uses this to tell "saved" from "the user cancelled Save As".
+    fn save_project_file(&mut self) -> bool {
         if let Some(path) = self.project_path.clone() {
             match save_project(&self.project, self.calculation_result.as_ref(), &path) {
                 Ok(()) => {
                     self.project_dirty = false;
                     self.remember_recent(&path);
                     self.set_status(format!("Saved: {}", path.display()));
+                    true
                 }
-                Err(e) => self.set_error(format!("Error saving: {}", e)),
+                Err(e) => {
+                    self.set_error(format!("Error saving: {}", e));
+                    false
+                }
             }
         } else {
-            self.save_project_file_as();
+            self.save_project_file_as()
         }
     }
 
-    fn save_project_file_as(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
+    fn save_project_file_as(&mut self) -> bool {
+        let Some(path) = rfd::FileDialog::new()
             .add_filter("HighBlossom Glass Project", &["hgb"])
             .set_file_name("project.hgb")
             .save_file()
-        {
-            // Always land on .hgb, whatever the dialog returned
-            let is_hgb = path
-                .extension()
-                .map_or(false, |e| e.eq_ignore_ascii_case(crate::hgb::EXTENSION));
-            let path = if is_hgb { path } else { path.with_extension(crate::hgb::EXTENSION) };
-            match save_project(&self.project, self.calculation_result.as_ref(), &path) {
-                Ok(()) => {
-                    self.project_path = Some(path.clone());
-                    self.project_dirty = false;
-                    self.remember_recent(&path);
-                    self.set_status(format!("Saved: {}", path.display()));
-                }
-                Err(e) => self.set_error(format!("Error saving: {}", e)),
+        else {
+            return false;
+        };
+        // Always land on .hgb, whatever the dialog returned
+        let is_hgb = path
+            .extension()
+            .map_or(false, |e| e.eq_ignore_ascii_case(crate::hgb::EXTENSION));
+        let path = if is_hgb { path } else { path.with_extension(crate::hgb::EXTENSION) };
+        match save_project(&self.project, self.calculation_result.as_ref(), &path) {
+            Ok(()) => {
+                self.project_path = Some(path.clone());
+                self.project_dirty = false;
+                self.remember_recent(&path);
+                self.set_status(format!("Saved: {}", path.display()));
+                true
+            }
+            Err(e) => {
+                self.set_error(format!("Error saving: {}", e));
+                false
             }
         }
     }
@@ -538,13 +607,15 @@ impl MaterialCutApp {
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         // While a dialog is up it owns the keyboard: only Esc reaches through,
         // so Ctrl+O can't spawn a file picker behind the New Project window.
-        if self.new_project.open || self.show_settings {
+        if self.new_project.open || self.show_settings || self.pending_confirm.is_some() {
             let esc = ctx.input_mut(|i| {
                 i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
             });
             if esc {
                 self.new_project.open = false;
                 self.show_settings = false;
+                // Escape on the unsaved-changes prompt means "cancel", never "discard".
+                self.pending_confirm = None;
             }
             return;
         }
@@ -643,6 +714,17 @@ fn drag_value(ui: &mut egui::Ui, widget: egui::DragValue<'_>) -> egui::Response 
 
 impl eframe::App for MaterialCutApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // The window X and Alt+F4 arrive as a close request. Refuse it while there is
+        // unsaved work and ask instead; `exit_confirmed` lets the retry through.
+        if self.project_dirty && !self.exit_confirmed && ctx.input(|i| i.viewport().close_requested())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.pending_confirm = Some(PendingAction::Exit);
+        }
+        if self.exit_confirmed {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+
         if let Some(path) = self.pending_open.take() {
             self.open_path(path);
         }
@@ -733,7 +815,7 @@ impl eframe::App for MaterialCutApp {
                     }
                     ui.separator();
                     if ui.button("Exit").clicked() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        self.request(PendingAction::Exit);
                         ui.close_menu();
                     }
                 });
@@ -882,7 +964,92 @@ impl eframe::App for MaterialCutApp {
                 self.show_settings = false;
             }
         }
+
+        // Last, so it sits above anything it was opened from.
+        self.render_confirm_discard(ctx);
     }
+}
+
+// ---------------------------------------------------------------- unsaved changes
+
+impl MaterialCutApp {
+    /// Modal shown when an action would discard unsaved work.
+    ///
+    /// Three outcomes only: save first, throw the changes away, or go back. There is
+    /// deliberately no title-bar close button - a click outside this question should
+    /// not be read as an answer.
+    fn render_confirm_discard(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.pending_confirm.clone() else { return };
+
+        let name = self
+            .project_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "This project".to_string());
+        let can_save_in_place = self.project_path.is_some();
+
+        let mut choice: Option<ConfirmChoice> = None;
+
+        egui::Window::new("Unsaved changes")
+            .collapsible(false)
+            .resizable(false)
+            .default_width(430.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(format!("{} has unsaved changes.", name));
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(match action {
+                        PendingAction::Exit => "Save them before closing?",
+                        _ => "Save them before opening something else?",
+                    })
+                    .weak(),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    let save_label =
+                        if can_save_in_place { "Save and continue" } else { "Save as..." };
+                    let save = egui::Button::new(egui::RichText::new(save_label).strong())
+                        .fill(self.accent());
+                    if ui.add(save).clicked() {
+                        choice = Some(ConfirmChoice::Save);
+                    }
+                    if ui.button("Discard changes").clicked() {
+                        choice = Some(ConfirmChoice::Discard);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        choice = Some(ConfirmChoice::Cancel);
+                    }
+                });
+            });
+
+        match choice {
+            // Only continue once the bytes are actually on disk. A cancelled Save As
+            // leaves the question open rather than silently discarding the work.
+            Some(ConfirmChoice::Save) => {
+                if self.save_project_file() {
+                    self.pending_confirm = None;
+                    self.perform(action);
+                }
+            }
+            Some(ConfirmChoice::Discard) => {
+                tracing::info!("Unsaved changes discarded on user request");
+                self.project_dirty = false;
+                self.pending_confirm = None;
+                self.perform(action);
+            }
+            Some(ConfirmChoice::Cancel) => self.pending_confirm = None,
+            None => {}
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConfirmChoice {
+    Save,
+    Discard,
+    Cancel,
 }
 
 // ---------------------------------------------------------------- welcome
@@ -1046,7 +1213,7 @@ impl MaterialCutApp {
             }
         });
         if let Some(p) = to_open {
-            self.open_path(p);
+            self.request(PendingAction::OpenPath(p));
         }
     }
 }
@@ -2250,5 +2417,47 @@ impl MaterialCutApp {
             "Generating PDF report and sending it to the printer…",
             move || print_report(&result, &project),
         );
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The guard is the only thing standing between a mis-click and lost work, so it
+    /// is tested without a UI: `request` is pure state manipulation.
+    #[test]
+    fn a_dirty_project_holds_the_action_back() {
+        let mut app = MaterialCutApp::default();
+        app.project_dirty = true;
+
+        app.request(PendingAction::Exit);
+
+        assert!(app.pending_confirm.is_some(), "the action must be held");
+        assert!(!app.exit_confirmed, "the window must not close yet");
+    }
+
+    #[test]
+    fn a_clean_project_runs_the_action_immediately() {
+        let mut app = MaterialCutApp::default();
+        assert!(!app.project_dirty);
+
+        app.request(PendingAction::Exit);
+
+        assert!(app.pending_confirm.is_none(), "nothing to ask about");
+        assert!(app.exit_confirmed, "the action should have gone through");
+    }
+
+    /// Opening a different project must be held too, not just closing.
+    #[test]
+    fn opening_another_project_is_also_guarded() {
+        let mut app = MaterialCutApp::default();
+        app.project_dirty = true;
+
+        app.request(PendingAction::OpenPath(PathBuf::from("somewhere.hgb")));
+
+        match &app.pending_confirm {
+            Some(PendingAction::OpenPath(p)) => assert_eq!(p, &PathBuf::from("somewhere.hgb")),
+            other => panic!("expected the open to be held, got {:?}", other),
+        }
     }
 }

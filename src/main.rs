@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod hgb;
+mod instance;
 mod io;
 mod logfile;
 mod model;
@@ -37,6 +38,26 @@ fn main() -> Result<(), eframe::Error> {
     if let Some(path) = &startup_file {
         tracing::info!("Opening from command line: {}", path.display());
     }
+
+    // Held for the rest of `main`: dropping it would release the lock while the window
+    // is still open, and a second copy could then start alongside this one.
+    let _instance = match instance::acquire() {
+        Some(guard) => guard,
+        None => {
+            tracing::warn!("Another instance is already running; not starting a second one");
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Info)
+                .set_title("Material Cut")
+                .set_description(
+                    "Material Cut is already running.\n\n\
+                     Switch to the existing window to open a project.\n\n\
+                     Two copies would overwrite each other's saves.",
+                )
+                .set_buttons(rfd::MessageButtons::Ok)
+                .show();
+            return Ok(());
+        }
+    };
 
     // Debug-only: exercises the crash path on demand, so the hook and the log can be
     // verified after any refactor instead of waiting for a real crash. Never compiled
