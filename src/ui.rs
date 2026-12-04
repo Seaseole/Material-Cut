@@ -699,7 +699,7 @@ impl MaterialCutApp {
         // Always land on .hgb, whatever the dialog returned
         let is_hgb = path
             .extension()
-            .map_or(false, |e| e.eq_ignore_ascii_case(crate::hgb::EXTENSION));
+            .is_some_and(|e| e.eq_ignore_ascii_case(crate::hgb::EXTENSION));
         let path = if is_hgb { path } else { path.with_extension(crate::hgb::EXTENSION) };
         match save_project(&self.project, self.calculation_result.as_ref(), &path) {
             Ok(()) => {
@@ -733,7 +733,7 @@ impl MaterialCutApp {
                 v.faint_bg_color = egui::Color32::from_rgb(0x2A, 0x2B, 0x33);
                 v.override_text_color = Some(egui::Color32::from_rgb(0xED, 0xEE, 0xF1));
                 v.widgets.noninteractive.bg_stroke =
-                    egui::Stroke::new(1.0, egui::Color32::from_rgb(0x3B, 0x3C, 0x46));
+                    egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(0x3B, 0x3C, 0x46));
                 v.widgets.inactive.bg_fill = egui::Color32::from_rgb(0x2B, 0x2C, 0x34);
                 v.widgets.hovered.bg_fill = egui::Color32::from_rgb(0x35, 0x36, 0x40);
                 v.widgets.active.bg_fill = accent;
@@ -745,14 +745,14 @@ impl MaterialCutApp {
                 v.faint_bg_color = egui::Color32::from_rgb(0xEC, 0xEC, 0xF1);
                 v.override_text_color = Some(INK);
                 v.widgets.noninteractive.bg_stroke =
-                    egui::Stroke::new(1.0, egui::Color32::from_rgb(0xD9, 0xDA, 0xE1));
+                    egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(0xD9, 0xDA, 0xE1));
                 v.widgets.inactive.bg_fill = egui::Color32::from_rgb(0xEF, 0xEF, 0xF3);
                 v.widgets.hovered.bg_fill = egui::Color32::from_rgb(0xE5, 0xE5, 0xEB);
                 v.widgets.active.bg_fill = accent;
             }
         }
         v.selection.bg_fill = accent;
-        v.selection.stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
+        v.selection.stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
         v.hyperlink_color = accent;
         for w in [
             &mut v.widgets.noninteractive,
@@ -2001,13 +2001,11 @@ impl MaterialCutApp {
                             ui.colored_label(RED, "TO ORDER");
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if (self.canvas_zoom - 1.0).abs() > 0.001
-                                || self.canvas_offset != egui::Vec2::ZERO
-                            {
-                                if ui.small_button("Reset view").clicked() {
-                                    self.canvas_zoom = 1.0;
-                                    self.canvas_offset = egui::Vec2::ZERO;
-                                }
+                            let view_moved = (self.canvas_zoom - 1.0).abs() > 0.001
+                                || self.canvas_offset != egui::Vec2::ZERO;
+                            if view_moved && ui.small_button("Reset view").clicked() {
+                                self.canvas_zoom = 1.0;
+                                self.canvas_offset = egui::Vec2::ZERO;
                             }
                             if ui.small_button("+").on_hover_text("Zoom in").clicked() {
                                 self.canvas_zoom = (self.canvas_zoom * 1.25).clamp(0.1, 5.0);
@@ -2207,6 +2205,9 @@ impl MaterialCutApp {
         width
     }
 
+// Eight geometric arguments, each used exactly once and named at the call site;
+// a parameter struct would add a layer without making the drawing clearer.
+#[allow(clippy::too_many_arguments)]
     fn dimension_line(
         painter: &egui::Painter,
         a: egui::Pos2,
@@ -2228,19 +2229,19 @@ impl MaterialCutApp {
         if extension && offset.length() > 0.0 {
             let out = offset.normalized();
             let reach = offset.length() + 4.0;
-            let thin = egui::Stroke::new(0.8, color);
+            let thin = egui::Stroke::new(0.8_f32, color);
             for p in [a, b] {
                 painter.line_segment([p + out * 3.0, p + out * reach], thin);
             }
         }
-        painter.line_segment([pa, pb], egui::Stroke::new(1.0, color));
+        painter.line_segment([pa, pb], egui::Stroke::new(1.0_f32, color));
         if len >= 16.0 {
             Self::arrow_head(painter, pa, dir, color);
             Self::arrow_head(painter, pb, -dir, color);
         } else {
             let perp = egui::Vec2::new(-dir.y, dir.x) * 4.0;
-            painter.line_segment([pa - perp, pa + perp], egui::Stroke::new(1.0, color));
-            painter.line_segment([pb - perp, pb + perp], egui::Stroke::new(1.0, color));
+            painter.line_segment([pa - perp, pa + perp], egui::Stroke::new(1.0_f32, color));
+            painter.line_segment([pb - perp, pb + perp], egui::Stroke::new(1.0_f32, color));
         }
         Self::dim_label(painter, pa.lerp(pb, 0.5), label, color, bg);
     }
@@ -2324,7 +2325,7 @@ impl MaterialCutApp {
         );
         let outside_color = ui.visuals().text_color();
         let card_bg = ui.visuals().window_fill;
-        painter.rect_stroke(sheet_rect, 2.0, egui::Stroke::new(2.0, outside_color));
+        painter.rect_stroke(sheet_rect, 2.0, egui::Stroke::new(2.0_f32, outside_color));
 
         Self::dimension_line(
             &painter,
@@ -2355,7 +2356,7 @@ impl MaterialCutApp {
                 egui::Vec2::new(cut.width as f32 * scale, cut.height as f32 * scale),
             );
             painter.rect_filled(rect, 2.0, color);
-            painter.rect_stroke(rect, 1.0, egui::Stroke::new(1.0, INK));
+            painter.rect_stroke(rect, 1.0, egui::Stroke::new(1.0_f32, INK));
             let dims = format!("{}x{}", self.fmt_dim(cut.width), self.fmt_dim(cut.height));
             let bw = rect.width();
             let bh = rect.height();
@@ -2382,7 +2383,7 @@ impl MaterialCutApp {
                     let line_x = rect.left() + 9.0;
                     painter.line_segment(
                         [egui::Pos2::new(line_x, h_top), egui::Pos2::new(line_x, h_bottom)],
-                        egui::Stroke::new(1.0, ink),
+                        egui::Stroke::new(1.0_f32, ink),
                     );
                     Self::arrow_head(&painter, egui::Pos2::new(line_x, h_top), egui::Vec2::new(0.0, 1.0), ink);
                     Self::arrow_head(&painter, egui::Pos2::new(line_x, h_bottom), egui::Vec2::new(0.0, -1.0), ink);
@@ -2431,7 +2432,7 @@ impl MaterialCutApp {
                 egui::Vec2::new(rect.width as f32 * scale, rect.height as f32 * scale),
             );
             painter.rect_filled(r, 0.0, egui::Color32::from_rgb(204, 255, 204));
-            painter.rect_stroke(r, 0.0, egui::Stroke::new(1.0, GREEN));
+            painter.rect_stroke(r, 0.0, egui::Stroke::new(1.0_f32, GREEN));
             if r.width() > 30.0 && r.height() > 15.0 {
                 painter.text(r.center() - egui::Vec2::new(0.0, 8.0), egui::Align2::CENTER_CENTER, "OFFCUT", egui::FontId::proportional(10.0), egui::Color32::from_rgb(0, 100, 0));
             }

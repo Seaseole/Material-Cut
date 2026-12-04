@@ -58,6 +58,6 @@ mod tests {
         assert_eq!(l.len(), MAX_RECENT);
         push(&mut l, Path::new("p9.hgb"));
         assert_eq!(l[0], PathBuf::from("p9.hgb"));
-        assert_eq!(l.iter().filter(|p| **p == PathBuf::from("p9.hgb")).count(), 1);
+        assert_eq!(l.iter().filter(|p| p.as_os_str() == "p9.hgb").count(), 1);
     }
 }

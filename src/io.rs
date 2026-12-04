@@ -4,8 +4,6 @@ use std::io::Write;
 use std::path::Path;
 use std::process::Command;
 
-pub const PROJECT_EXTENSION: &str = crate::hgb::EXTENSION;
-
 // ---------------------------------------------------------------- brand
 
 const BRAND_CRIMSON: &str = "#C2223A";
@@ -205,7 +203,7 @@ pub fn export_cut_list_csv(result: &CalculationResult, path: &Path) -> Result<()
     let mut writer =
         csv::Writer::from_path(path).map_err(|e| format!("CSV writer error: {}", e))?;
     writer
-        .write_record(&[
+        .write_record([
             "Sheet", "Sheet No", "Stock Unit", "To Order", "Part Label", "X", "Y",
             "Width", "Length", "Area",
         ])
@@ -236,7 +234,7 @@ pub fn export_stock_summary_csv(result: &CalculationResult, path: &Path) -> Resu
     let mut writer =
         csv::Writer::from_path(path).map_err(|e| format!("CSV writer error: {}", e))?;
     writer
-        .write_record(&[
+        .write_record([
             "Sheet No", "Width", "Length", "In Stock", "Required", "Remaining", "To Order",
             "Yield %",
         ])
@@ -645,7 +643,7 @@ impl Pdf {
     }
 
     fn with_layer(&mut self, f: impl FnOnce(&printpdf::PdfLayerReference)) {
-        let mut pg = self.doc.get_page(self.page);
+        let pg = self.doc.get_page(self.page);
         let layer = pg.get_layer(self.layer);
         f(&layer);
     }
@@ -696,7 +694,6 @@ impl Pdf {
                     (printpdf::Point::new(mm(x), mm(PH - y - h)), false),
                 ],
                 is_closed: true,
-                ..Default::default()
             });
         });
     }
@@ -714,7 +711,6 @@ impl Pdf {
                     (printpdf::Point::new(mm(x2), mm(PH - y2)), false),
                 ],
                 is_closed: false,
-                ..Default::default()
             });
         });
     }
@@ -806,7 +802,6 @@ impl Pdf {
                         (printpdf::Point::new(mm(c - r), mm(PH - cy)), false),
                     ],
                     is_closed: true,
-                    ..Default::default()
                 });
             });
         }
@@ -1234,7 +1229,7 @@ fn write_xlsx(result: &CalculationResult, project: &Project, path: &Path) -> Res
     let mut r = 4u32;
     for sheet in &result.sheets {
         for cut in &sheet.placed_cuts {
-            let (cf, nf) = if (r % 2) == 0 { (&cell_alt, &num_alt) } else { (&cell, &num) };
+            let (cf, nf) = if r.is_multiple_of(2) { (&cell_alt, &num_alt) } else { (&cell, &num) };
             ws.write_number_with_format(r, 0, (sheet.sheet_index + 1) as f64, &center)?;
             ws.write_string_with_format(r, 1, &sheet.sheet_no, cf)?;
             ws.write_number_with_format(r, 2, sheet.line_unit_no as f64, &center)?;
@@ -1287,7 +1282,7 @@ pub fn print_report(result: &CalculationResult, project: &Project) -> Result<Str
             return Ok(format!("Report sent to printer ({})", p));
         }
         let _ = Command::new("cmd").args(["/C", "start", "", &p]).status();
-        return Ok(format!("Opened print preview ({})", p));
+        Ok(format!("Opened print preview ({})", p))
     }
 
     #[cfg(not(target_os = "windows"))]

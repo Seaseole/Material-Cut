@@ -457,9 +457,7 @@ fn find_empty_rectangles(
         let t = ys[e];
         let n = ys[e + 1];
         if (n - t) <= 1e-9 {
-            for r in 0..l - 1 {
-                occupied[e][r] = true;
-            }
+            occupied[e].fill(true);
             continue;
         }
         for r in 0..l - 1 {
@@ -522,10 +520,8 @@ fn find_empty_rectangles(
                     height: ys[a + 1] - ys[e],
                 });
 
-                for tt in e..=a {
-                    for nn in r_start..=c_end {
-                        covered[tt][nn] = true;
-                    }
+                for row in &mut covered[e..=a] {
+                    row[r_start..=c_end].fill(true);
                 }
                 t = -1;
             }

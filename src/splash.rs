@@ -33,7 +33,6 @@ const MUTED: egui::Color32 = egui::Color32::from_rgb(0x8A, 0x8F, 0x9C);
 const STEEL: egui::Color32 = egui::Color32::from_rgb(0x7C, 0x8A, 0xA0);
 
 const GREEN: egui::Color32 = egui::Color32::from_rgb(0x1F, 0xA4, 0x63);
-const AMBER: egui::Color32 = egui::Color32::from_rgb(0xF5, 0x9E, 0x0B);
 
 // ---------------------------------------------------------------- timeline
 
@@ -160,6 +159,9 @@ fn gradient_rounded_rect(
 
 /// Letter-spaced text. Paints when `paint` is set; always returns (width, height)
 /// so callers can measure first and center precisely.
+// Eight geometric arguments, each used exactly once and named at the call site;
+// a parameter struct would add a layer without making the drawing clearer.
+#[allow(clippy::too_many_arguments)]
 fn tracked(
     painter: &egui::Painter,
     text: &str,
@@ -273,6 +275,9 @@ fn path_point(pts: &[egui::Pos2], cum: &[f32], total: f32, d: f32) -> egui::Pos2
 }
 
 /// A short bright glint traveling along the stroke — light moving over glass.
+// Eight geometric arguments, each used exactly once and named at the call site;
+// a parameter struct would add a layer without making the drawing clearer.
+#[allow(clippy::too_many_arguments)]
 fn glint(
     painter: &egui::Painter,
     pts: &[egui::Pos2],
@@ -421,7 +426,7 @@ impl SplashApp {
             let a = if k % 4 == 0 { 16.0 } else { 9.0 };
             painter.line_segment(
                 [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-                egui::Stroke::new(1.0, ca(egui::Color32::from_rgba_unmultiplied(124, 138, 160, a as u8), ga)),
+                egui::Stroke::new(1.0_f32, ca(egui::Color32::from_rgba_unmultiplied(124, 138, 160, a as u8), ga)),
             );
             x += spacing;
             k += 1;
@@ -432,7 +437,7 @@ impl SplashApp {
             let a = if k % 4 == 0 { 16.0 } else { 9.0 };
             painter.line_segment(
                 [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
-                egui::Stroke::new(1.0, ca(egui::Color32::from_rgba_unmultiplied(124, 138, 160, a as u8), ga)),
+                egui::Stroke::new(1.0_f32, ca(egui::Color32::from_rgba_unmultiplied(124, 138, 160, a as u8), ga)),
             );
             y += spacing;
             k += 1;
@@ -705,7 +710,7 @@ impl SplashApp {
             let p1 = spin_c + egui::vec2(-4.0, 0.0);
             let p2 = spin_c + egui::vec2(-1.0, 3.0);
             let p3 = spin_c + egui::vec2(5.0, -4.0);
-            let s = egui::Stroke::new(2.0, ca(GREEN, pa));
+            let s = egui::Stroke::new(2.0_f32, ca(GREEN, pa));
             painter.line_segment([p1, p2], s);
             painter.line_segment([p2, p3], s);
         } else {
@@ -718,7 +723,7 @@ impl SplashApp {
                 let a = 30.0 + 180.0 * s as f32 / 13.0;
                 painter.line_segment(
                     [p0, p1],
-                    egui::Stroke::new(1.8, ca(egui::Color32::from_rgba_unmultiplied(194, 34, 58, a as u8), pa)),
+                    egui::Stroke::new(1.8_f32, ca(egui::Color32::from_rgba_unmultiplied(194, 34, 58, a as u8), pa)),
                 );
             }
         }
@@ -753,7 +758,7 @@ impl SplashApp {
         painter.rect_stroke(
             chip,
             10.0,
-            egui::Stroke::new(1.0, ca(egui::Color32::from_rgba_unmultiplied(194, 34, 58, 90), pa)),
+            egui::Stroke::new(1.0_f32, ca(egui::Color32::from_rgba_unmultiplied(194, 34, 58, 90), pa)),
         );
         painter.galley(chip.center() - vg.size() * 0.5, vg, ca(CRIMSON_DEEP, pa));
 

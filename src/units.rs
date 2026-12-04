@@ -1,3 +1,11 @@
+//! Measurement parsing and conversion.
+//!
+//! Nothing here is wired to the UI yet: part sizes are entered with drag values, not
+//! typed text. The parsers are kept (and tested) because typing `2' 6 1/2"` is the
+//! natural way to enter a size in this trade, and the tests pin the behaviour before it
+//! gets a text field. Remove this allow once they have a caller.
+#![allow(dead_code)]
+
 use crate::model::UnitSystem;
 
 /// Convert inches to millimeters
@@ -45,15 +53,16 @@ pub fn parse_measurement(input: &str, unit: UnitSystem) -> Option<f64> {
     }
 }
 
-/// Parse imperial measurement strings supporting:
-/// - Decimal: "12.5"
-/// - Fraction: "6 1/2"
-/// - Feet + inches: "2' 6 1/2""
-/// - Feet only: "2'"
-/// Returns value in inches
+/// Parse imperial measurement strings. Returns the value in inches.
+///
+/// Supported forms:
+/// - decimal: `12.5`
+/// - fraction: `6 1/2`
+/// - feet plus inches: `2' 6 1/2"`
+/// - feet only: `2'`
 fn parse_imperial(input: &str) -> Option<f64> {
     // Normalize typographic inch marks (double prime, right double quote) to ASCII quote
-    let input = input.replace('\u{2033}', "\"").replace('\u{201D}', "\"");
+    let input = input.replace(['\u{2033}', '\u{201D}'], "\"");
     let input = input.trim();
 
     // Check for feet+inches: "2' 6 1/2""

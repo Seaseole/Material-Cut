@@ -113,9 +113,12 @@ pub fn encode(project: &Project, result: Option<&CalculationResult>) -> Result<V
     Ok(out)
 }
 
+/// One section: its four-byte tag and the payload it carries.
+type Section<'a> = ([u8; 4], &'a [u8]);
+
 /// Walk the sections of an `.hgb` file, verifying each CRC. Unknown tags are
 /// returned too so the caller can ignore them.
-fn sections(bytes: &[u8]) -> Result<Vec<([u8; 4], &[u8])>, String> {
+fn sections(bytes: &[u8]) -> Result<Vec<Section<'_>>, String> {
     if !is_hgb(bytes) {
         return Err("Not a HighBlossom .hgb project file".to_string());
     }

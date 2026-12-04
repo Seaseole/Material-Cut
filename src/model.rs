@@ -3,27 +3,15 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Unit system for measurements
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UnitSystem {
+    #[default]
     Metric,
     Imperial,
 }
 
-impl Default for UnitSystem {
-    fn default() -> Self {
-        UnitSystem::Metric
-    }
-}
-
 impl UnitSystem {
     pub fn label(self) -> &'static str {
-        match self {
-            UnitSystem::Metric => "mm",
-            UnitSystem::Imperial => "in",
-        }
-    }
-
-    pub fn suffix(self) -> &'static str {
         match self {
             UnitSystem::Metric => "mm",
             UnitSystem::Imperial => "in",
@@ -115,9 +103,6 @@ impl Part {
         }
     }
 
-    pub fn area(&self) -> f64 {
-        self.width * self.height
-    }
 }
 
 /// A placed cut on a sheet
@@ -145,14 +130,6 @@ impl Rect {
     pub fn area(&self) -> f64 {
         self.width * self.height
     }
-
-    pub fn right(&self) -> f64 {
-        self.x + self.width
-    }
-
-    pub fn bottom(&self) -> f64 {
-        self.y + self.height
-    }
 }
 
 /// Result for a single sheet
@@ -174,12 +151,6 @@ pub struct SheetResult {
     pub used_area: f64,
     pub waste_area: f64,
     pub offcut_area: f64,
-}
-
-impl SheetResult {
-    pub fn total_area(&self) -> f64 {
-        self.used_area + self.waste_area + self.offcut_area
-    }
 }
 
 /// Summary across all sheets
@@ -389,9 +360,5 @@ impl Project {
             }
         }
         dups
-    }
-
-    pub fn total_part_area(&self) -> f64 {
-        self.parts.iter().map(|p| p.area() * p.quantity as f64).sum()
     }
 }

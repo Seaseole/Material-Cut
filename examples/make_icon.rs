@@ -52,7 +52,17 @@ impl Canvas {
         d[3] = out_a;
     }
 
-    fn vertical_gradient(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, radius: f32, top: [f32; 3], bottom: [f32; 3]) {
+    #[allow(clippy::too_many_arguments)]
+    fn vertical_gradient(
+        &mut self,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        radius: f32,
+        top: [f32; 3],
+        bottom: [f32; 3],
+    ) {
         let cx = (x0 + x1) / 2.0;
         let cy = (y0 + y1) / 2.0;
         let hw = (x1 - x0) / 2.0;
@@ -135,9 +145,7 @@ impl Canvas {
     fn to_rgba(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.size * self.size * 4);
         for p in &self.buf {
-            for c in 0..3 {
-                out.push((p[c].round().clamp(0.0, 255.0)) as u8);
-            }
+            out.extend(p[..3].iter().map(|c| c.round().clamp(0.0, 255.0) as u8));
             out.push((p[3] * 255.0).round().clamp(0.0, 255.0) as u8);
         }
         out
