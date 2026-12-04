@@ -1,0 +1,9 @@
+[package]
+name = "xtask"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Build tooling, not shipped. Kept dependency-free on purpose: the gate must not be
+# able to fail because a helper crate drifted.
+[dependencies]

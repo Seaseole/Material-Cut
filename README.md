@@ -53,6 +53,16 @@ cargo build --release
 # Binary at: target/release/material-cut(.exe)
 ```
 
+### Before committing
+
+```bash
+cargo xtask ci
+```
+
+This is the single definition of green — formatting, `clippy` with warnings denied, and
+the test suite. CI runs the same command, so a local pass means a remote pass. Nothing
+else counts as "it builds".
+
 ### Windows (GNU toolchain + MinGW)
 
 If `link.exe` / `dlltool.exe` is missing, install MinGW-w64 (e.g. via `winget install BrechtSanders.WinLibs.POSIX.UCRT`) and ensure its `bin` folder is on `PATH`, then use the GNU toolchain:

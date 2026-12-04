@@ -4,6 +4,12 @@ version = "0.1.2"
 edition = "2021"
 description = "Material Cut - Glass Cutting Optimizer"
 
+# `xtask` carries the build gate (`cargo xtask ci`). The root package stays the
+# default member, so `cargo build` and `cargo test` at the root behave as before.
+[workspace]
+members = ["xtask"]
+resolver = "2"
+
 [[bin]]
 name = "material-cut"
 path = "src/main.rs"

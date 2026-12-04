@@ -1,0 +1,20 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  ci:
+    # The shipped platform. Everything the gate checks is platform-independent
+    # except the build itself, so testing where the installer lands is enough.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      # Exactly what a developer runs locally. If it is not in `cargo xtask ci`,
+      # it is not part of the definition of green.
+      - run: cargo xtask ci
