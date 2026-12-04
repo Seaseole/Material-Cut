@@ -55,7 +55,7 @@ impl SheetPolicy {
 }
 
 /// One line of stock inventory: a sheet size with a sheet number and a quantity on hand
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StockSheet {
     pub id: Uuid,
     /// User-visible sheet number / code, e.g. "S-001" or "R-014"
@@ -93,7 +93,7 @@ impl StockSheet {
 }
 
 /// A single rectangular cut part
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Part {
     pub id: Uuid,
     pub label: String,
@@ -273,7 +273,7 @@ pub struct CalculationResult {
 }
 
 /// Project metadata
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProjectMetadata {
     pub created_at: DateTime<Utc>,
     pub modified_at: DateTime<Utc>,
@@ -292,7 +292,10 @@ impl Default for ProjectMetadata {
 }
 
 /// A cutting optimization project
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// `PartialEq` is what lets the editor tell a real edit from a redraw, and what
+/// decides whether an undo brought the project back to its saved state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub unit_system: UnitSystem,
     /// Stock inventory: sheet numbers, sizes and quantities on hand

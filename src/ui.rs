@@ -169,6 +169,14 @@ pub struct MaterialCutApp {
     pending_confirm: Option<PendingAction>,
     /// Set once the user has agreed to close, so the close request goes through.
     exit_confirmed: bool,
+    /// Undo/redo snapshots.
+    history: History,
+    /// The project as it was when the current edit burst started; `Some` only while a
+    /// frame is being captured, so a redraw that changes nothing costs no clone.
+    pre_edit: Option<Project>,
+    /// The project as it was last written to disk, used to decide whether undo has
+    /// brought the project back to a clean state.
+    saved_project: Option<Project>,
 }
 
 /// Something the user asked for that would throw away the current project.
@@ -200,6 +208,98 @@ struct BusyTask {
     rx: std::sync::mpsc::Receiver<Result<String, String>>,
 }
 
+// ---------------------------------------------------------------- undo history
+
+/// Snapshots of the project, one per user-visible edit.
+///
+/// Snapshots rather than inverse operations: `Project` is small plain data, so a clone
+/// is cheaper than maintaining an undo command per field, and it cannot get the
+/// inverse wrong. Two bounds keep a long session from growing without limit - a step
+/// count and an approximate byte budget, because step count alone still scales with
+/// project size.
+#[derive(Default)]
+struct History {
+    undo: std::collections::VecDeque<Project>,
+    redo: Vec<Project>,
+    /// When the last snapshot was taken, so a burst of edits becomes one step.
+    last_at: Option<std::time::Instant>,
+}
+
+const MAX_STEPS: usize = 100;
+/// Roughly 32 MB of snapshots. Evicts the oldest steps first.
+const MAX_BYTES: usize = 32 * 1024 * 1024;
+/// Edits closer together than this belong to the same undo step.
+const COALESCE: std::time::Duration = std::time::Duration::from_millis(600);
+
+/// Coarse size estimate; good enough to bound the history, not a real allocation count.
+fn approx_bytes(project: &Project) -> usize {
+    // Uuid + two f64 + u32 + String overhead for stock, a bit more for parts.
+    1024 + project.stock.len() * 128 + project.parts.len() * 160
+}
+
+impl History {
+    /// Record the state the project was in *before* the current edit.
+    ///
+    /// Repeated calls inside the coalescing window are ignored: the snapshot already on
+    /// top is the state before the whole burst, which is what one Ctrl+Z should reach.
+    fn record(&mut self, before: Project) {
+        let now = std::time::Instant::now();
+        let same_burst = self
+            .last_at
+            .is_some_and(|t| now.duration_since(t) < COALESCE)
+            && !self.undo.is_empty();
+        self.last_at = Some(now);
+        self.redo.clear();
+        if same_burst {
+            return;
+        }
+
+        if self.undo.len() >= MAX_STEPS {
+            self.undo.pop_front();
+        }
+        self.undo.push_back(before);
+
+        while self.undo.len() > 1 {
+            let total: usize = self.undo.iter().map(approx_bytes).sum();
+            if total <= MAX_BYTES {
+                break;
+            }
+            self.undo.pop_front();
+        }
+    }
+
+    /// The state to restore, with the current one pushed onto the redo stack.
+    fn undo(&mut self, current: &Project) -> Option<Project> {
+        let previous = self.undo.pop_back()?;
+        self.redo.push(current.clone());
+        // Never merge an edit that follows an undo into the step before it.
+        self.last_at = None;
+        Some(previous)
+    }
+
+    fn redo(&mut self, current: &Project) -> Option<Project> {
+        let next = self.redo.pop()?;
+        self.undo.push_back(current.clone());
+        self.last_at = None;
+        Some(next)
+    }
+
+    fn clear(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+        self.last_at = None;
+    }
+
+    fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+}
+
+
 impl Default for MaterialCutApp {
     fn default() -> Self {
         Self {
@@ -228,6 +328,9 @@ impl Default for MaterialCutApp {
             pending_open: None,
             pending_confirm: None,
             exit_confirmed: false,
+            history: History::default(),
+            pre_edit: None,
+            saved_project: None,
         }
     }
 }
@@ -376,6 +479,70 @@ impl MaterialCutApp {
         self.project_dirty = true;
     }
 
+    // ---------------------------------------------------------------- undo / redo
+
+    /// Capture the project at the start of a frame that could change it.
+    ///
+    /// Gated on there being input at all: a redraw with no interaction cannot modify the
+    /// project, so idle frames cost no clone. One snapshot is held for the whole burst
+    /// rather than one per frame, which is what makes a typed number one undo step.
+    fn begin_edit_frame(&mut self, ctx: &egui::Context) {
+        if self.pre_edit.is_some() {
+            return;
+        }
+        let interacting = ctx.input(|i| {
+            i.pointer.any_down()
+                || i.pointer.any_click()
+                || i.events.iter().any(|e| {
+                    matches!(e, egui::Event::Text(_) | egui::Event::Key { pressed: true, .. })
+                })
+        });
+        if interacting {
+            self.pre_edit = Some(self.project.clone());
+        }
+    }
+
+    /// Compare against the start of the burst and record one step if the project moved.
+    ///
+    /// This is the only place that records history, so a new edit site cannot forget to.
+    fn end_edit_frame(&mut self) {
+        let changed = self.pre_edit.as_ref().is_some_and(|before| before != &self.project);
+        if !changed {
+            return;
+        }
+        if let Some(before) = self.pre_edit.take() {
+            self.history.record(before);
+        }
+        self.refresh_dirty();
+    }
+
+    /// Recompute the dirty flag from the last saved state, so undoing back to the saved
+    /// project clears the title bar's asterisk instead of leaving a phantom change.
+    fn refresh_dirty(&mut self) {
+        self.project_dirty = match &self.saved_project {
+            Some(saved) => saved != &self.project,
+            // Never saved: everything in it is unsaved work.
+            None => true,
+        };
+    }
+
+    fn undo(&mut self) {
+        let Some(previous) = self.history.undo(&self.project) else { return };
+        self.project = previous;
+        // The undo must not itself be captured as a new edit.
+        self.pre_edit = None;
+        self.needs_recalculate = true;
+        self.refresh_dirty();
+    }
+
+    fn redo(&mut self) {
+        let Some(next) = self.history.redo(&self.project) else { return };
+        self.project = next;
+        self.pre_edit = None;
+        self.needs_recalculate = true;
+        self.refresh_dirty();
+    }
+
     // ---------------------------------------------------------------- unsaved changes
 
     /// Run `action` now, or hold it back until the user decides about unsaved work.
@@ -424,6 +591,11 @@ impl MaterialCutApp {
         self.new_project.open = false;
         self.project_path = None;
         self.project_dirty = true;
+        // A brand new project starts with a clean history: undoing into the previous
+        // project would be a surprise, and the open/new guard already asked about it.
+        self.saved_project = None;
+        self.history.clear();
+        self.pre_edit = None;
         self.set_status(format!(
             "New project created: {} stock sheet(s), {} cut type(s)",
             self.project.stock.len(),
@@ -453,10 +625,14 @@ impl MaterialCutApp {
                 self.calculation_result = None;
                 self.selected_sheet = None;
                 self.needs_recalculate = true;
+                // A freshly opened project is the new baseline for both undo and "dirty".
+                self.history.clear();
+                self.pre_edit = None;
                 if loaded.legacy_ron {
                     // Never overwrite the old text file: the next save asks for a new .hgb
                     self.project_path = None;
                     self.project_dirty = true;
+                    self.saved_project = None;
                     self.set_status(format!(
                         "Opened legacy file {} - use Save to convert it to .hgb",
                         path.display()
@@ -464,6 +640,7 @@ impl MaterialCutApp {
                 } else {
                     self.project_path = Some(path.clone());
                     self.project_dirty = false;
+                    self.saved_project = Some(self.project.clone());
                     self.remember_recent(&path);
                     self.set_status(if loaded.migrated {
                         format!(
@@ -496,6 +673,7 @@ impl MaterialCutApp {
             match save_project(&self.project, self.calculation_result.as_ref(), &path) {
                 Ok(()) => {
                     self.project_dirty = false;
+                    self.saved_project = Some(self.project.clone());
                     self.remember_recent(&path);
                     self.set_status(format!("Saved: {}", path.display()));
                     true
@@ -527,6 +705,7 @@ impl MaterialCutApp {
             Ok(()) => {
                 self.project_path = Some(path.clone());
                 self.project_dirty = false;
+                self.saved_project = Some(self.project.clone());
                 self.remember_recent(&path);
                 self.set_status(format!("Saved: {}", path.display()));
                 true
@@ -619,8 +798,9 @@ impl MaterialCutApp {
             }
             return;
         }
-        let (n, o, s, p, enter, esc) = ctx.input_mut(|i| {
+        let (n, o, s, p, enter, esc, undo, redo) = ctx.input_mut(|i| {
             let cmd = egui::Modifiers::COMMAND;
+            let cmd_shift = cmd | egui::Modifiers::SHIFT;
             (
                 i.consume_shortcut(&egui::KeyboardShortcut::new(cmd, egui::Key::N)),
                 i.consume_shortcut(&egui::KeyboardShortcut::new(cmd, egui::Key::O)),
@@ -628,8 +808,18 @@ impl MaterialCutApp {
                 i.consume_shortcut(&egui::KeyboardShortcut::new(cmd, egui::Key::P)),
                 i.consume_shortcut(&egui::KeyboardShortcut::new(cmd, egui::Key::Enter)),
                 i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+                i.consume_shortcut(&egui::KeyboardShortcut::new(cmd, egui::Key::Z)),
+                // Ctrl+Shift+Z is the habit on Windows; Ctrl+Y is the older one.
+                i.consume_shortcut(&egui::KeyboardShortcut::new(cmd_shift, egui::Key::Z))
+                    || i.consume_shortcut(&egui::KeyboardShortcut::new(cmd, egui::Key::Y)),
             )
         });
+        if undo {
+            self.undo();
+        }
+        if redo {
+            self.redo();
+        }
         if n {
             self.open_new_project_dialog();
         }
@@ -728,6 +918,8 @@ impl eframe::App for MaterialCutApp {
         if let Some(path) = self.pending_open.take() {
             self.open_path(path);
         }
+        // Must run before any panel can mutate the project.
+        self.begin_edit_frame(ctx);
         self.apply_theme(ctx);
         self.refresh_window_title(ctx);
         self.handle_shortcuts(ctx);
@@ -816,6 +1008,24 @@ impl eframe::App for MaterialCutApp {
                     ui.separator();
                     if ui.button("Exit").clicked() {
                         self.request(PendingAction::Exit);
+                        ui.close_menu();
+                    }
+                });
+                ui.menu_button("Edit", |ui| {
+                    let undo = ui.add_enabled(
+                        self.history.can_undo(),
+                        egui::Button::new("Undo").shortcut_text("Ctrl+Z"),
+                    );
+                    if undo.clicked() {
+                        self.undo();
+                        ui.close_menu();
+                    }
+                    let redo = ui.add_enabled(
+                        self.history.can_redo(),
+                        egui::Button::new("Redo").shortcut_text("Ctrl+Shift+Z"),
+                    );
+                    if redo.clicked() {
+                        self.redo();
                         ui.close_menu();
                     }
                 });
@@ -967,6 +1177,9 @@ impl eframe::App for MaterialCutApp {
 
         // Last, so it sits above anything it was opened from.
         self.render_confirm_discard(ctx);
+
+        // ...and this after everything that could have changed the project.
+        self.end_edit_frame();
     }
 }
 
@@ -2421,6 +2634,10 @@ impl MaterialCutApp {
 }
 #[cfg(test)]
 mod tests {
+    // Tests set one or two fields on a default app; the struct-update rewrite clippy
+    // wants is longer and less readable than the assignment.
+    #![allow(clippy::field_reassign_with_default)]
+
     use super::*;
 
     /// The guard is the only thing standing between a mis-click and lost work, so it
@@ -2445,6 +2662,133 @@ mod tests {
 
         assert!(app.pending_confirm.is_none(), "nothing to ask about");
         assert!(app.exit_confirmed, "the action should have gone through");
+    }
+
+    fn project_with_qty(qty: u32) -> Project {
+        let mut p = Project::new();
+        p.stock = vec![StockSheet::new("S-001".into(), 1000.0, 1000.0, qty)];
+        p
+    }
+
+    /// Record as if the coalescing window had elapsed between calls.
+    fn record_separately(h: &mut History, p: Project) {
+        h.last_at = None;
+        h.record(p);
+    }
+
+    #[test]
+    fn undo_restores_the_state_before_the_edit() {
+        let mut h = History::default();
+        record_separately(&mut h, project_with_qty(1));
+        record_separately(&mut h, project_with_qty(2));
+
+        let restored = h.undo(&project_with_qty(3)).expect("one step back");
+        assert_eq!(restored.stock[0].qty_available, 2);
+        let restored = h.undo(&restored).expect("two steps back");
+        assert_eq!(restored.stock[0].qty_available, 1);
+        assert!(!h.can_undo());
+    }
+
+    #[test]
+    fn a_burst_of_edits_is_one_undo_step() {
+        let mut h = History::default();
+        h.record(project_with_qty(1));
+        // Same burst: these are the intermediate states of one typed number.
+        h.record(project_with_qty(2));
+        h.record(project_with_qty(3));
+        assert_eq!(h.undo.len(), 1);
+
+        let restored = h.undo(&project_with_qty(4)).expect("one step back");
+        assert_eq!(restored.stock[0].qty_available, 1, "back to before the burst");
+    }
+
+    #[test]
+    fn redo_walks_forward_again_and_is_dropped_by_a_new_edit() {
+        let mut h = History::default();
+        record_separately(&mut h, project_with_qty(1));
+        record_separately(&mut h, project_with_qty(2));
+
+        let back = h.undo(&project_with_qty(3)).expect("undo");
+        assert!(h.can_redo());
+        let forward = h.redo(&back).expect("redo");
+        assert_eq!(forward.stock[0].qty_available, 3);
+
+        let back = h.undo(&forward).expect("undo again");
+        record_separately(&mut h, back);
+        assert!(!h.can_redo(), "a new edit invalidates the redo stack");
+    }
+
+    #[test]
+    fn history_is_bounded_by_step_count() {
+        let mut h = History::default();
+        for i in 0..(MAX_STEPS + 25) {
+            record_separately(&mut h, project_with_qty(i as u32));
+        }
+        assert_eq!(h.undo.len(), MAX_STEPS, "old steps are dropped, not accumulated");
+    }
+
+    #[test]
+    fn undoing_back_to_the_saved_project_clears_the_dirty_flag() {
+        let mut app = MaterialCutApp::default();
+        app.project = project_with_qty(1);
+        app.saved_project = Some(app.project.clone());
+        app.project_dirty = false;
+
+        // Simulate one edit: capture, mutate, finish the frame.
+        app.pre_edit = Some(app.project.clone());
+        app.project.stock[0].qty_available = 5;
+        app.end_edit_frame();
+        assert!(app.project_dirty, "the edit is a real change");
+
+        app.undo();
+        assert!(!app.project_dirty, "back at the saved state, so nothing to save");
+        assert_eq!(app.project.stock[0].qty_available, 1);
+    }
+
+    /// The frame hook is what makes undo catch every edit site, so it is exercised
+    /// against a real `egui::Context` rather than by calling `record` directly.
+    #[test]
+    fn a_click_captures_the_project_before_a_panel_can_change_it() {
+        let ctx = egui::Context::default();
+        let mut app = MaterialCutApp::default();
+        app.project = project_with_qty(1);
+
+        let mut input = egui::RawInput::default();
+        input.events.push(egui::Event::PointerButton {
+            pos: egui::Pos2::ZERO,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+
+        let _ = ctx.run(input, |ctx| {
+            app.begin_edit_frame(ctx);
+            // Stand-in for what a panel does on that click.
+            app.project.stock[0].qty_available = 7;
+            app.end_edit_frame();
+        });
+
+        assert!(app.history.can_undo(), "the click should have captured the prior state");
+        app.undo();
+        assert_eq!(app.project.stock[0].qty_available, 1);
+    }
+
+    /// No input means nothing can have changed, so idle frames must not grow history.
+    #[test]
+    fn an_idle_frame_records_nothing() {
+        let ctx = egui::Context::default();
+        let mut app = MaterialCutApp::default();
+        app.project = project_with_qty(1);
+        app.saved_project = Some(app.project.clone());
+        app.project_dirty = false;
+
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            app.begin_edit_frame(ctx);
+            app.end_edit_frame();
+        });
+
+        assert!(!app.history.can_undo());
+        assert!(!app.project_dirty);
     }
 
     /// Opening a different project must be held too, not just closing.
