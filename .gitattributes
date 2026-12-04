@@ -1,0 +1,13 @@
+* text=auto
+
+*.bat text eol=crlf
+*.iss text eol=crlf
+*.rs text eol=lf
+*.toml text eol=lf
+*.md text eol=lf
+
+*.ico binary
+*.rgba binary
+*.exe binary
+*.png binary
+*.zip binary
