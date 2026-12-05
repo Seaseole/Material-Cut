@@ -15,5 +15,13 @@ build.log
 # Save backups
 *.hgb.bak
 
+# UI review artefacts: `--screenshot` captures and the crops taken from them
+/shot-*.png
+/crop-*.png
+/review-results-*.png
+
+# Fixture written by `ui::fixture::write_manual_check_fixture`
+/.fixture.hgb
+
 # Local assistant/workspace state (not source)
 /.workbuddy-ai

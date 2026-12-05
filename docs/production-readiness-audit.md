@@ -20,8 +20,10 @@
 | P1-1 input validation | **Done** — `Project::validate()` at every boundary, model-level caps |
 | P1-2 threaded calculate | **Done** — one worker, queued requests, debounced auto-calc |
 | P1-3 empty-space scan | **Partial** — O(n³) → O(n²) time, exact output preserved; memory still O(n²) |
+| P2-3 settings persistence | **Done** — `settings.ron` beside `recent.ron`: theme, auto-calculate, canvas zoom, last dialog directory; versioned, sanitised on load, debounced write |
+| UI design pass | **Done** — canvas colours tokenised in `theme::canvas` with contrast tests; part palette deduplicated (four copies → one); welcome rebuilt as a full-window cover page; KPI definitions on hover |
 
-Test count: 35 → 70. All sixteen commits are on `master`, baseline is `43403a8`.
+Test count: 35 → 88 across the safety-net, hardening and UI passes; baseline is `43403a8`.
 
 **Phase 1 (the safety net) is complete**, including the gate. The 58 clippy warnings are
 gone, the tree is rustfmt-clean, and `cargo xtask ci` is the single definition of green
