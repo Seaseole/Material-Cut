@@ -2126,7 +2126,7 @@ dependencies = [
 
 [[package]]
 name = "material_cut"
-version = "0.1.4-beta"
+version = "0.1.5-beta"
 dependencies = [
  "chrono",
  "crc32fast",

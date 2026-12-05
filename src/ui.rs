@@ -226,6 +226,8 @@ enum PendingAction {
     OpenPath(PathBuf),
     /// Show the New Project dialog
     NewProject,
+    /// Drop the current project and return to the welcome screen
+    CloseProject,
     /// Close the window
     Exit,
 }
@@ -831,10 +833,61 @@ impl MaterialCutApp {
             PendingAction::OpenDialog => self.open_project_file_now(),
             PendingAction::OpenPath(path) => self.open_path(path),
             PendingAction::NewProject => self.open_new_project_dialog_now(),
+            PendingAction::CloseProject => self.close_project_now(),
             // The close itself is sent from `update`, so the window cannot disappear
             // from under the confirmation dialog.
             PendingAction::Exit => self.exit_confirmed = true,
         }
+    }
+
+    fn close_project(&mut self) {
+        // Nothing to close while the welcome page is up. The keyboard shortcut
+        // still fires there, and a no-op must not rewrite the status line.
+        if self.project.stock.is_empty() && self.project.parts.is_empty() {
+            return;
+        }
+        self.request(PendingAction::CloseProject);
+    }
+
+    /// Drop the project and go back to the welcome screen.
+    ///
+    /// The welcome page is not a mode of its own: it is what the window shows
+    /// while the project holds nothing. So closing means returning to the state
+    /// the app launches in - empty project, no path, no result, no history -
+    /// rather than flipping a flag that the rest of the UI would have to check.
+    /// Preferences and the recent list are deliberately kept: they belong to the
+    /// user, not to the project being closed.
+    fn close_project_now(&mut self) {
+        let name = self
+            .project_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned());
+        self.project = Project::new();
+        self.project_path = None;
+        self.project_dirty = false;
+        self.saved_project = None;
+        self.calculation_result = None;
+        self.selected_sheet = None;
+        self.canvas_offset = egui::Vec2::ZERO;
+        // Back to the preference, not to 1.0: the zoom belongs to the user,
+        // and `sync_settings` would otherwise persist a 1.0 it was never asked for.
+        self.canvas_zoom = self.settings.canvas_zoom;
+        // A run in flight belongs to the project being closed. Bumping the
+        // sequence retires its answer, so it cannot land on the welcome screen
+        // and report sheets for a project that is no longer open.
+        self.calc_seq = self.calc_seq.wrapping_add(1);
+        self.calc_task = None;
+        self.calc_wanted = false;
+        self.needs_recalculate = false;
+        self.inputs_changed_at = None;
+        self.history.clear();
+        self.pre_edit = None;
+        self.new_project.open = false;
+        self.set_status(match name {
+            Some(name) => format!("Closed {}", name),
+            None => "Project closed".to_string(),
+        });
     }
 
     fn open_new_project_dialog(&mut self) {
@@ -1063,7 +1116,7 @@ impl MaterialCutApp {
             }
             return;
         }
-        let (n, o, s, p, enter, esc, undo, redo, zoom_in, zoom_out, zoom_fit) =
+        let (n, o, w, s, p, enter, esc, undo, redo, zoom_in, zoom_out, zoom_fit) =
             ctx.input_mut(|i| {
                 let cmd = egui::Modifiers::COMMAND;
                 let cmd_shift = cmd | egui::Modifiers::SHIFT;
@@ -1071,6 +1124,7 @@ impl MaterialCutApp {
                 (
                     i.consume_shortcut(&key(egui::Key::N)),
                     i.consume_shortcut(&key(egui::Key::O)),
+                    i.consume_shortcut(&key(egui::Key::W)),
                     i.consume_shortcut(&key(egui::Key::S)),
                     i.consume_shortcut(&key(egui::Key::P)),
                     i.consume_shortcut(&key(egui::Key::Enter)),
@@ -1110,6 +1164,9 @@ impl MaterialCutApp {
         }
         if o {
             self.open_project_file();
+        }
+        if w {
+            self.close_project();
         }
         if s {
             self.save_project_file();
@@ -1453,6 +1510,16 @@ impl eframe::App for MaterialCutApp {
                         ui.close_menu();
                     }
                     ui.separator();
+                    // Greyed out on the welcome page: there is no project to close.
+                    let close = ui.add_enabled(
+                        !welcome,
+                        egui::Button::new("Close Project").shortcut_text("Ctrl+W"),
+                    );
+                    if close.clicked() {
+                        self.close_project();
+                        ui.close_menu();
+                    }
+                    ui.separator();
                     if ui.button("Print Report... (Ctrl+P)").clicked() {
                         self.print_report();
                         ui.close_menu();
@@ -1697,6 +1764,7 @@ impl MaterialCutApp {
                 ui.label(
                     egui::RichText::new(match action {
                         PendingAction::Exit => "Save them before closing?",
+                        PendingAction::CloseProject => "Save them before closing the project?",
                         _ => "Save them before opening something else?",
                     })
                     .weak(),
@@ -3967,6 +4035,70 @@ mod tests {
         let mut p = Project::new();
         p.stock = vec![StockSheet::new("S-001".into(), 1000.0, 1000.0, qty)];
         p
+    }
+
+    #[test]
+    fn closing_a_clean_project_returns_to_the_welcome_screen() {
+        let mut app = MaterialCutApp::default();
+        app.project = project_with_qty(5);
+        app.project_path = Some(PathBuf::from("somewhere.hgb"));
+        app.project_dirty = false;
+        app.saved_project = Some(app.project.clone());
+        app.calculation_result = Some(calculate(&app.project));
+
+        app.close_project();
+
+        // The welcome page is what the window shows while the project is empty.
+        assert!(app.project.stock.is_empty() && app.project.parts.is_empty());
+        assert!(app.project_path.is_none());
+        assert!(!app.project_dirty);
+        assert!(app.calculation_result.is_none());
+        assert!(!app.history.can_undo());
+    }
+
+    #[test]
+    fn closing_a_dirty_project_asks_first() {
+        let mut app = MaterialCutApp::default();
+        app.project = project_with_qty(5);
+        app.project_dirty = true;
+
+        app.close_project();
+
+        assert!(
+            matches!(app.pending_confirm, Some(PendingAction::CloseProject)),
+            "the unsaved-changes prompt must come before the project goes"
+        );
+        assert!(!app.project.stock.is_empty(), "nothing was closed yet");
+    }
+
+    #[test]
+    fn closing_the_welcome_screen_is_a_no_op() {
+        let mut app = MaterialCutApp::default();
+        app.status_message = "something the user should keep seeing".to_string();
+
+        app.close_project();
+
+        assert!(app.pending_confirm.is_none(), "nothing to ask about");
+        assert!(
+            app.status_message.contains("keep seeing"),
+            "a no-op must not rewrite the status line"
+        );
+    }
+
+    #[test]
+    fn a_stale_calculation_cannot_land_after_close() {
+        let mut app = MaterialCutApp::default();
+        app.project = project_with_qty(5);
+        let ctx = egui::Context::default();
+        app.start_calculation(&ctx);
+        let seq_at_close = app.calc_seq;
+
+        app.close_project();
+
+        assert!(app.calc_task.is_none());
+        // `close_project_now` bumps the sequence past whatever the worker holds,
+        // so a result landing later is dropped rather than applied.
+        assert!(app.calc_seq != seq_at_close);
     }
 
     /// Record as if the coalescing window had elapsed between calls.

@@ -17,6 +17,17 @@
   #define MyAppVersion "0.1.0"
 #endif
 
+; VersionInfoVersion / VersionInfoProductVersion only accept a numeric x.y.z.w
+; version. Strip any Cargo pre-release suffix ("0.1.4-beta" -> "0.1.4"); the
+; caller can pass a clean numeric version via /DMyVersionInfoVersion=<x.y.z>.
+#ifndef MyVersionInfoVersion
+  #if Pos("-", MyAppVersion)
+    #define MyVersionInfoVersion Copy(MyAppVersion, 1, Pos("-", MyAppVersion) - 1)
+  #else
+    #define MyVersionInfoVersion MyAppVersion
+  #endif
+#endif
+
 #define MyAppName        "Material Cut"
 #define MyAppShortName   "MaterialCut"
 #define MyAppPublisher   "Material Cut"
@@ -41,11 +52,11 @@ AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppComments={#MyAppDescription}
-VersionInfoVersion={#MyAppVersion}
+VersionInfoVersion={#MyVersionInfoVersion}
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} Setup
 VersionInfoProductName={#MyAppName}
-VersionInfoProductVersion={#MyAppVersion}
+VersionInfoProductVersion={#MyVersionInfoVersion}
 
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
