@@ -4,7 +4,7 @@ use crate::io::{
     save_project,
 };
 use crate::model::{
-    CalculationResult, Part, Project, SheetPolicy, StockSheet, UnitSystem, MAX_DIMENSION,
+    CalculationResult, Part, Project, Rect, SheetPolicy, StockSheet, UnitSystem, MAX_DIMENSION,
     MAX_PART_QUANTITY, MAX_STOCK_QUANTITY,
 };
 use crate::packer::calculate;
@@ -12,45 +12,40 @@ use eframe::egui;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-// ---------------------------------------------------------------- brand palette
-// HighBlossom: crimson + silver diamonds on ink / porcelain.
+// ---------------------------------------------------------------- design tokens
 
-const CRIMSON: egui::Color32 = egui::Color32::from_rgb(0xC2, 0x22, 0x3A);
-const CRIMSON_BRIGHT: egui::Color32 = egui::Color32::from_rgb(0xE0, 0x32, 0x4B);
-const CRIMSON_DEEP: egui::Color32 = egui::Color32::from_rgb(0x8F, 0x10, 0x24);
-const SILVER: egui::Color32 = egui::Color32::from_rgb(0xAB, 0xAD, 0xB5);
-const INK: egui::Color32 = egui::Color32::from_rgb(0x17, 0x18, 0x1C);
-const STEEL: egui::Color32 = egui::Color32::from_rgb(0x7C, 0x8A, 0xA0);
-const GREEN: egui::Color32 = egui::Color32::from_rgb(0x1F, 0xA4, 0x63);
-const AMBER: egui::Color32 = egui::Color32::from_rgb(0xF5, 0x9E, 0x0B);
-/// Semantic danger shares the brand crimson family.
-const RED: egui::Color32 = CRIMSON_BRIGHT;
+use crate::theme::{self, ThemeMode};
 
-/// Cut-part fills. Trimmed hex so `from_hex` parses (trailing spaces broke this).
-const COLOR_PALETTE: [&str; 8] = [
-    "#CBBEEB", "#FFDFBA", "#FFFFBA", "#C7CEEA", "#E2D5F1", "#BAE1FF", "#D0C4DF", "#F2C6E7",
-];
+/// KPI card content width. Fixed, so the four-card pitch is exact and a longer
+/// figure ("1,234.5 m²") cannot widen one card and shift the row.
+const KPI_WIDTH: f32 = 150.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ThemeMode {
-    Dark,
-    Light,
-}
+/// Recent-project thumbnail width, and the frame padding around it.
+const RECENT_CARD_W: f32 = 176.0;
+const RECENT_CARD_PAD: f32 = 8.0;
 
-impl ThemeMode {
-    fn toggle(self) -> Self {
-        match self {
-            ThemeMode::Dark => ThemeMode::Light,
-            ThemeMode::Light => ThemeMode::Dark,
-        }
-    }
-    fn label(self) -> &'static str {
-        match self {
-            ThemeMode::Dark => "Dark",
-            ThemeMode::Light => "Light",
-        }
-    }
-}
+/// Width of the welcome page's content column. The welcome owns the whole
+/// window, so without a cap a 1500 px-wide window stretches one line of prose
+/// and the gallery row edge to edge, which reads as an accident of window
+/// size rather than as a designed page.
+const WELCOME_COLUMN_W: f32 = 760.0;
+
+/// Widths of the two welcome-page actions. Fixed, so the pair can be centred
+/// by hand: a horizontal child reports the column width rather than its
+/// content width to the centre-aligning layout, which leaves a plain row
+/// parked against the left edge. The step cards and the gallery row below
+/// carry the same indent for the same reason.
+const WELCOME_BTN_PRIMARY_W: f32 = 170.0;
+const WELCOME_BTN_SECOND_W: f32 = 140.0;
+
+/// Status-bar greeting while the project is empty. A zeroed "Calculated:
+/// 0 sheets" line is true but useless on the cover page.
+const WELCOME_STATUS: &str =
+    "Welcome - create a new project or open an existing one to get started";
+
+// Plot colours for the canvas live in `theme::canvas`: they are fixed across
+// themes because the same sheet is drawn by the canvas, the legend and every
+// exporter, and they must not disagree.
 
 // ---------------------------------------------------------------- new project draft
 
@@ -195,6 +190,28 @@ pub struct MaterialCutApp {
     /// The project as it was last written to disk, used to decide whether undo has
     /// brought the project back to a clean state.
     saved_project: Option<Project>,
+    /// Set by `--screenshot <path>`: capture the window and exit. A developer tool,
+    /// so a UI change can be looked at instead of imagined.
+    screenshot: Option<ShotJob>,
+    /// Welcome-page content height as measured last frame. Used to centre the
+    /// page vertically when it fits and let it scroll when it does not; a
+    /// one-frame lag on a page this quiet is invisible.
+    welcome_content_h: f32,
+    /// Persisted preferences: theme, auto-calculate, canvas zoom and the last
+    /// directory a file dialog visited. Mirrored from the live fields by
+    /// `sync_settings` once per frame, so a new preference control cannot
+    /// forget to persist itself.
+    settings: crate::settings::Settings,
+    /// When a preference last changed. The write to disk follows half a second
+    /// later, so a zoom gesture costs one write instead of one per frame.
+    settings_changed_at: Option<std::time::Instant>,
+}
+
+/// One `--screenshot` request in flight.
+struct ShotJob {
+    path: PathBuf,
+    started: std::time::Instant,
+    requested: bool,
 }
 
 /// Something the user asked for that would throw away the current project.
@@ -240,6 +257,11 @@ struct CalcTask {
 /// Auto-calculate waits this long after the last input change. Long enough that
 /// dragging a value produces one calculation, short enough to feel immediate.
 const AUTO_CALC_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Preference writes follow a change by this much. Long enough that a zoom
+/// gesture is one write to disk, short enough that a crash loses at most a
+/// toggled theme.
+const SETTINGS_SAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 
 // ---------------------------------------------------------------- undo history
 
@@ -334,15 +356,18 @@ impl History {
 
 impl Default for MaterialCutApp {
     fn default() -> Self {
+        // Preferences survive restarts; every field below that a preference
+        // owns is seeded from the file rather than from a literal.
+        let settings = crate::settings::load();
         Self {
             // Fresh, fully empty project on every launch
             project: Project::new(),
             calculation_result: None,
-            auto_calculate: true,
+            auto_calculate: settings.auto_calculate,
             needs_recalculate: true,
             selected_sheet: None,
             canvas_offset: egui::Vec2::ZERO,
-            canvas_zoom: 1.0,
+            canvas_zoom: settings.canvas_zoom,
             dragging_canvas: false,
             drag_start: None,
             offset_start: None,
@@ -352,7 +377,11 @@ impl Default for MaterialCutApp {
             project_path: None,
             project_dirty: false,
             window_title: String::new(),
-            theme: ThemeMode::Dark,
+            theme: settings.theme,
+            // The welcome page is the landing surface and carries its own
+            // primary "New Project" action; a dialog opening over it on every
+            // launch hid the page and, worse, popped an empty zeroed form over
+            // a project opened from the command line.
             new_project: NewProjectDraft::default(),
             busy_task: None,
             calc_task: None,
@@ -369,6 +398,10 @@ impl Default for MaterialCutApp {
             history: History::default(),
             pre_edit: None,
             saved_project: None,
+            screenshot: None,
+            welcome_content_h: 0.0,
+            settings,
+            settings_changed_at: None,
         }
     }
 }
@@ -382,6 +415,58 @@ impl MaterialCutApp {
     pub fn with_startup_file(mut self, path: Option<PathBuf>) -> Self {
         self.pending_open = path;
         self
+    }
+
+    /// Capture the window to `path` once the UI has settled, then close.
+    pub fn with_screenshot(mut self, path: Option<PathBuf>) -> Self {
+        self.screenshot = path.map(|path| ShotJob {
+            path,
+            started: std::time::Instant::now(),
+            requested: false,
+        });
+        self
+    }
+
+    /// Drive a pending `--screenshot` request.
+    ///
+    /// Waits for the first calculation to land before asking for the framebuffer,
+    /// otherwise the capture shows a spinner rather than the result. The wait is
+    /// bounded so a broken calculation cannot hang a capture forever.
+    fn tick_screenshot(&mut self, ctx: &egui::Context) {
+        let Some(job) = self.screenshot.as_ref() else {
+            return;
+        };
+        let (path, started, requested) = (job.path.clone(), job.started, job.requested);
+
+        if requested {
+            let image = ctx.input(|i| {
+                i.raw.events.iter().find_map(|e| match e {
+                    egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                    _ => None,
+                })
+            });
+            let Some(image) = image else {
+                ctx.request_repaint();
+                return;
+            };
+            self.screenshot = None;
+            match write_screenshot_png(&path, &image) {
+                Ok(()) => tracing::info!("Screenshot written to {}", path.display()),
+                Err(e) => tracing::error!("Could not write screenshot: {}", e),
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+
+        let settled = self.calc_task.is_none() && self.busy_task.is_none();
+        if (settled && started.elapsed().as_millis() > 900) || started.elapsed().as_secs() > 10 {
+            if let Some(job) = self.screenshot.as_mut() {
+                job.requested = true;
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
+        }
+        // Keep frames coming while the capture is pending.
+        ctx.request_repaint();
     }
 
     fn set_status(&mut self, msg: impl Into<String>) {
@@ -791,11 +876,13 @@ impl MaterialCutApp {
     }
 
     fn open_project_file_now(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
+        if let Some(path) = self
+            .file_dialog()
             .add_filter("HighBlossom Glass Project", &["hgb"])
             .add_filter("Legacy RON Project", &["ron"])
             .pick_file()
         {
+            self.remember_dir(&path);
             self.open_path(path);
         }
     }
@@ -872,7 +959,8 @@ impl MaterialCutApp {
     }
 
     fn save_project_file_as(&mut self) -> bool {
-        let Some(path) = rfd::FileDialog::new()
+        let Some(path) = self
+            .file_dialog()
             .add_filter("HighBlossom Glass Project", &["hgb"])
             .set_file_name("project.hgb")
             .save_file()
@@ -888,6 +976,7 @@ impl MaterialCutApp {
         } else {
             path.with_extension(crate::hgb::EXTENSION)
         };
+        self.remember_dir(&path);
         match save_project(&self.project, self.calculation_result.as_ref(), &path) {
             Ok(()) => {
                 self.project_path = Some(path.clone());
@@ -906,68 +995,59 @@ impl MaterialCutApp {
 
     // ---------------------------------------------------------------- theme
 
-    fn visuals(&self) -> egui::Visuals {
-        let mut v = match self.theme {
-            ThemeMode::Dark => egui::Visuals::dark(),
-            ThemeMode::Light => egui::Visuals::light(),
-        };
-        let accent = self.accent();
-        match self.theme {
-            ThemeMode::Dark => {
-                v.panel_fill = egui::Color32::from_rgb(0x1C, 0x1D, 0x23);
-                v.window_fill = egui::Color32::from_rgb(0x23, 0x24, 0x2B);
-                v.extreme_bg_color = egui::Color32::from_rgb(0x14, 0x15, 0x1A);
-                v.faint_bg_color = egui::Color32::from_rgb(0x2A, 0x2B, 0x33);
-                v.override_text_color = Some(egui::Color32::from_rgb(0xED, 0xEE, 0xF1));
-                v.widgets.noninteractive.bg_stroke =
-                    egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(0x3B, 0x3C, 0x46));
-                v.widgets.inactive.bg_fill = egui::Color32::from_rgb(0x2B, 0x2C, 0x34);
-                v.widgets.hovered.bg_fill = egui::Color32::from_rgb(0x35, 0x36, 0x40);
-                v.widgets.active.bg_fill = accent;
-            }
-            ThemeMode::Light => {
-                v.panel_fill = egui::Color32::from_rgb(0xF4, 0xF4, 0xF7);
-                v.window_fill = egui::Color32::from_rgb(0xFF, 0xFF, 0xFF);
-                v.extreme_bg_color = egui::Color32::from_rgb(0xFF, 0xFF, 0xFF);
-                v.faint_bg_color = egui::Color32::from_rgb(0xEC, 0xEC, 0xF1);
-                v.override_text_color = Some(INK);
-                v.widgets.noninteractive.bg_stroke =
-                    egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(0xD9, 0xDA, 0xE1));
-                v.widgets.inactive.bg_fill = egui::Color32::from_rgb(0xEF, 0xEF, 0xF3);
-                v.widgets.hovered.bg_fill = egui::Color32::from_rgb(0xE5, 0xE5, 0xEB);
-                v.widgets.active.bg_fill = accent;
+    /// The palette for the current theme. Cheap to copy, so call sites can hold
+    /// it across a borrow of `self`.
+    fn pal(&self) -> theme::Palette {
+        self.theme.palette()
+    }
+
+    /// Mirror the live preference values into `settings`; the write to disk
+    /// follows `SETTINGS_SAVE_DELAY` later. Comparing here rather than at
+    /// every mutation site means a new control cannot forget to persist
+    /// itself, and the delay turns a zoom gesture into one write instead of
+    /// one per frame.
+    fn sync_settings(&mut self) {
+        let s = &mut self.settings;
+        if s.theme != self.theme
+            || s.auto_calculate != self.auto_calculate
+            || (s.canvas_zoom - self.canvas_zoom).abs() > f32::EPSILON
+        {
+            s.theme = self.theme;
+            s.auto_calculate = self.auto_calculate;
+            s.canvas_zoom = self.canvas_zoom;
+            self.settings_changed_at = Some(std::time::Instant::now());
+        }
+        if let Some(at) = self.settings_changed_at {
+            if at.elapsed() >= SETTINGS_SAVE_DELAY {
+                crate::settings::save(&self.settings);
+                self.settings_changed_at = None;
             }
         }
-        v.selection.bg_fill = accent;
-        v.selection.stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
-        v.hyperlink_color = accent;
-        for w in [
-            &mut v.widgets.noninteractive,
-            &mut v.widgets.inactive,
-            &mut v.widgets.hovered,
-            &mut v.widgets.active,
-            &mut v.widgets.open,
-        ] {
-            w.rounding = egui::Rounding::same(6.0);
+    }
+
+    /// A file dialog that starts where the user last worked beats whatever
+    /// the OS picks as a default; `last_dir` is the persisted memory of that.
+    fn file_dialog(&self) -> rfd::FileDialog {
+        let dialog = rfd::FileDialog::new();
+        match &self.settings.last_dir {
+            Some(dir) => dialog.set_directory(dir),
+            None => dialog,
         }
-        v
+    }
+
+    /// Record the folder a chosen file came from, so the next dialog opens
+    /// there instead of the OS default.
+    fn remember_dir(&mut self, path: &Path) {
+        if let Some(dir) = path.parent() {
+            if self.settings.last_dir.as_deref() != Some(dir) {
+                self.settings.last_dir = Some(dir.to_path_buf());
+                self.settings_changed_at = Some(std::time::Instant::now());
+            }
+        }
     }
 
     fn apply_theme(&self, ctx: &egui::Context) {
-        let mut style = (*ctx.style()).clone();
-        style.spacing.item_spacing = egui::vec2(10.0, 8.0);
-        style.spacing.button_padding = egui::vec2(10.0, 5.0);
-        style.spacing.menu_margin = egui::Margin::symmetric(8.0, 6.0);
-        style.spacing.window_margin = egui::Margin::same(14.0);
-        style.visuals = self.visuals();
-        ctx.set_style(style);
-    }
-
-    fn accent(&self) -> egui::Color32 {
-        match self.theme {
-            ThemeMode::Dark => CRIMSON_BRIGHT,
-            ThemeMode::Light => CRIMSON,
-        }
+        ctx.set_style(theme::style(self.theme));
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
@@ -983,22 +1063,42 @@ impl MaterialCutApp {
             }
             return;
         }
-        let (n, o, s, p, enter, esc, undo, redo) = ctx.input_mut(|i| {
-            let cmd = egui::Modifiers::COMMAND;
-            let cmd_shift = cmd | egui::Modifiers::SHIFT;
-            (
-                i.consume_shortcut(&egui::KeyboardShortcut::new(cmd, egui::Key::N)),
-                i.consume_shortcut(&egui::KeyboardShortcut::new(cmd, egui::Key::O)),
-                i.consume_shortcut(&egui::KeyboardShortcut::new(cmd, egui::Key::S)),
-                i.consume_shortcut(&egui::KeyboardShortcut::new(cmd, egui::Key::P)),
-                i.consume_shortcut(&egui::KeyboardShortcut::new(cmd, egui::Key::Enter)),
-                i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
-                i.consume_shortcut(&egui::KeyboardShortcut::new(cmd, egui::Key::Z)),
-                // Ctrl+Shift+Z is the habit on Windows; Ctrl+Y is the older one.
-                i.consume_shortcut(&egui::KeyboardShortcut::new(cmd_shift, egui::Key::Z))
-                    || i.consume_shortcut(&egui::KeyboardShortcut::new(cmd, egui::Key::Y)),
-            )
-        });
+        let (n, o, s, p, enter, esc, undo, redo, zoom_in, zoom_out, zoom_fit) =
+            ctx.input_mut(|i| {
+                let cmd = egui::Modifiers::COMMAND;
+                let cmd_shift = cmd | egui::Modifiers::SHIFT;
+                let key = |k| egui::KeyboardShortcut::new(cmd, k);
+                (
+                    i.consume_shortcut(&key(egui::Key::N)),
+                    i.consume_shortcut(&key(egui::Key::O)),
+                    i.consume_shortcut(&key(egui::Key::S)),
+                    i.consume_shortcut(&key(egui::Key::P)),
+                    i.consume_shortcut(&key(egui::Key::Enter)),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+                    i.consume_shortcut(&key(egui::Key::Z)),
+                    // Ctrl+Shift+Z is the habit on Windows; Ctrl+Y is the older one.
+                    i.consume_shortcut(&egui::KeyboardShortcut::new(cmd_shift, egui::Key::Z))
+                        || i.consume_shortcut(&key(egui::Key::Y)),
+                    // Zoom, so the canvas is usable without the mouse. Ctrl+= is
+                    // what the browser habit expects; Ctrl+Plus needs Shift, which
+                    // egui would report as a different modifier set.
+                    i.consume_shortcut(&key(egui::Key::Equals)),
+                    i.consume_shortcut(&key(egui::Key::Minus)),
+                    i.consume_shortcut(&key(egui::Key::Num0)),
+                )
+            });
+        if zoom_in {
+            self.canvas_zoom = (self.canvas_zoom * 1.25)
+                .clamp(crate::settings::ZOOM_MIN, crate::settings::ZOOM_MAX);
+        }
+        if zoom_out {
+            self.canvas_zoom = (self.canvas_zoom / 1.25)
+                .clamp(crate::settings::ZOOM_MIN, crate::settings::ZOOM_MAX);
+        }
+        if zoom_fit {
+            self.canvas_zoom = 1.0;
+            self.canvas_offset = egui::Vec2::ZERO;
+        }
         if undo {
             self.undo();
         }
@@ -1056,19 +1156,24 @@ impl MaterialCutApp {
     }
 
     /// The HighBlossom mark: silver diamond behind, crimson in front.
-    fn brand_mark(painter: &egui::Painter, center: egui::Pos2, half: f32) {
+    ///
+    /// `front` is passed in because the mark is brand furniture, not UI chrome: on
+    /// ink the deep crimson reads as almost black, so the dark theme uses the
+    /// bright variant. This is the one place a colour is chosen by eye rather than
+    /// by role, which is why it is the only signature that takes one.
+    fn brand_mark(painter: &egui::Painter, center: egui::Pos2, half: f32, front: egui::Color32) {
         let off = half * 0.26;
         let corner = half * 0.17;
         let sw = (half * 0.10).max(1.2);
         Self::stroke_closed(
             painter,
             &Self::diamond_pts(center - egui::vec2(off, 0.0), half, corner),
-            egui::Stroke::new(sw, SILVER),
+            egui::Stroke::new(sw, theme::brand::SILVER),
         );
         Self::stroke_closed(
             painter,
             &Self::diamond_pts(center + egui::vec2(off, 0.0), half, corner),
-            egui::Stroke::new(sw, CRIMSON),
+            egui::Stroke::new(sw, front),
         );
     }
 }
@@ -1085,6 +1190,143 @@ fn drag_value(ui: &mut egui::Ui, widget: egui::DragValue<'_>) -> egui::Response 
     }
 }
 
+/// Draw a primary action: accent-filled, with real hover, pressed and focus states.
+///
+/// `egui::Button::fill` is *static* - it overrides the state visuals outright, so
+/// every accent button in this app looked identical whether the pointer was over
+/// it, pressing it, or nowhere near it. Scoping the widget visuals instead lets
+/// egui's own state machine drive the fill, which is also what gives keyboard
+/// focus a visible ring. The label colour has to be set per state too, otherwise
+/// it stays dark-on-crimson.
+fn primary_button<R>(
+    ui: &mut egui::Ui,
+    pal: theme::Palette,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    ui.scope(|ui| {
+        let on_accent = egui::Stroke::new(1.0_f32, pal.text_on_accent);
+        let w = &mut ui.visuals_mut().widgets;
+
+        w.inactive.bg_fill = pal.accent_fill;
+        w.inactive.weak_bg_fill = pal.accent_fill;
+        w.inactive.bg_stroke = egui::Stroke::NONE;
+        w.inactive.fg_stroke = on_accent;
+
+        w.hovered.bg_fill = pal.accent_hover;
+        w.hovered.weak_bg_fill = pal.accent_hover;
+        w.hovered.bg_stroke = egui::Stroke::NONE;
+        w.hovered.fg_stroke = on_accent;
+
+        w.active.bg_fill = pal.accent_pressed;
+        w.active.weak_bg_fill = pal.accent_pressed;
+        // `active` covers pressed *and* focused, so the ring doubles as focus.
+        w.active.bg_stroke = egui::Stroke::new(2.0_f32, pal.text_on_accent);
+        w.active.fg_stroke = on_accent;
+
+        add(ui)
+    })
+    .inner
+}
+
+/// One segment of a segmented control.
+///
+/// `selectable_label` paints *nothing* at rest unless it is the selected option,
+/// so the unselected choices ("in", "Smallest first", "Light") rendered as plain
+/// text and read as labels rather than controls. Here every segment is a button
+/// with a resting fill and border, and the selected one is accent-filled - the
+/// same idiom as the primary action, at a smaller size.
+fn segment(
+    ui: &mut egui::Ui,
+    pal: theme::Palette,
+    label: &str,
+    selected: bool,
+    rounding: egui::Rounding,
+) -> egui::Response {
+    ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        if selected {
+            let on_accent = egui::Stroke::new(1.0_f32, pal.text_on_accent);
+            // `Button` paints `weak_bg_fill`, not `bg_fill`; setting only the
+            // latter leaves the selected segment looking like a plain label.
+            w.inactive.bg_fill = pal.accent_fill;
+            w.inactive.weak_bg_fill = pal.accent_fill;
+            w.inactive.bg_stroke = egui::Stroke::NONE;
+            w.inactive.fg_stroke = on_accent;
+            w.hovered.bg_fill = pal.accent_hover;
+            w.hovered.weak_bg_fill = pal.accent_hover;
+            w.hovered.bg_stroke = egui::Stroke::NONE;
+            w.hovered.fg_stroke = on_accent;
+            w.active.bg_fill = pal.accent_pressed;
+            w.active.weak_bg_fill = pal.accent_pressed;
+            w.active.fg_stroke = on_accent;
+        } else {
+            w.inactive.bg_fill = pal.surface_raised;
+            w.inactive.weak_bg_fill = pal.surface_raised;
+            w.inactive.bg_stroke = egui::Stroke::new(1.0_f32, pal.border);
+            w.inactive.fg_stroke = egui::Stroke::new(1.0_f32, pal.text_weak);
+            w.hovered.bg_fill = pal.surface_hover;
+            w.hovered.weak_bg_fill = pal.surface_hover;
+            w.hovered.bg_stroke = egui::Stroke::new(1.0_f32, pal.border_strong);
+            w.hovered.fg_stroke = egui::Stroke::new(1.0_f32, pal.text);
+            w.active.bg_fill = pal.surface_pressed;
+            w.active.weak_bg_fill = pal.surface_pressed;
+            w.active.fg_stroke = egui::Stroke::new(1.0_f32, pal.text);
+            // Focus ring only; a filled active state would look selected.
+            w.active.bg_stroke = egui::Stroke::new(2.0_f32, pal.accent_text);
+        }
+        ui.add(
+            egui::Button::new(egui::RichText::new(label).size(theme::text::SMALL))
+                .rounding(rounding)
+                .min_size(egui::vec2(0.0, theme::INTERACT_HEIGHT)),
+        )
+    })
+    .inner
+}
+
+/// A row of mutually exclusive segments. Returns the newly picked value, or
+/// `None` when the click was on the current value (so callers do not mark the
+/// project dirty for a no-op).
+fn segmented<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    pal: theme::Palette,
+    current: T,
+    options: &[(T, &str)],
+) -> Option<T> {
+    let mut picked = None;
+    // A horizontal row nested in a right-to-left parent inherits that direction,
+    // so the segments render in reverse ("in mm" instead of "mm in"). Iterate in
+    // reverse there. `ui.horizontal` rather than `with_layout`, because a child
+    // created with an explicit layout claims the whole remaining row and the
+    // "Units" label after it disappears.
+    let rtl = ui.layout().main_dir() == egui::Direction::RightToLeft;
+    let order: Vec<usize> = if rtl {
+        (0..options.len()).rev().collect()
+    } else {
+        (0..options.len()).collect()
+    };
+    ui.horizontal(|ui| {
+        // Segments butt together: 1px of spacing, and only the outer corners of
+        // the group are rounded, so it reads as one control rather than N buttons.
+        ui.spacing_mut().item_spacing.x = 1.0;
+        let last = options.len().saturating_sub(1);
+        for i in order {
+            let (value, label) = options[i];
+            let selected = value == current;
+            let r = theme::radius::DEFAULT;
+            let rounding = egui::Rounding {
+                nw: if i == 0 { r } else { 0.0 },
+                sw: if i == 0 { r } else { 0.0 },
+                ne: if i == last { r } else { 0.0 },
+                se: if i == last { r } else { 0.0 },
+            };
+            if segment(ui, pal, label, selected, rounding).clicked() && !selected {
+                picked = Some(value);
+            }
+        }
+    });
+    picked
+}
+
 // ---------------------------------------------------------------- frame
 
 impl eframe::App for MaterialCutApp {
@@ -1099,12 +1341,16 @@ impl eframe::App for MaterialCutApp {
             self.pending_confirm = Some(PendingAction::Exit);
         }
         if self.exit_confirmed {
+            // Flush preferences now rather than waiting out the debounce:
+            // after this frame there is no later frame to write them in.
+            crate::settings::save(&self.settings);
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
         if let Some(path) = self.pending_open.take() {
             self.open_path(path);
         }
+        self.tick_screenshot(ctx);
         // Must run before any panel can mutate the project.
         self.begin_edit_frame(ctx);
         self.apply_theme(ctx);
@@ -1114,29 +1360,40 @@ impl eframe::App for MaterialCutApp {
         self.poll_calc_task(ctx);
         self.tick_calculation(ctx);
 
+        // The cover page owns the whole window while there is nothing to set
+        // up; the same flag hides the setup panel and swaps the status line.
+        let welcome = self.project.stock.is_empty() && self.project.parts.is_empty();
+
         // ---- Branded header ----
         egui::TopBottomPanel::top("header_bar")
             .frame(
                 egui::Frame::none()
-                    .fill(self.visuals().extreme_bg_color)
-                    .inner_margin(egui::Margin::symmetric(12.0, 8.0)),
+                    .fill(self.pal().surface_sunken)
+                    .inner_margin(egui::Margin::symmetric(
+                        theme::space::PANEL_MARGIN_X,
+                        theme::space::PANEL_MARGIN_Y,
+                    )),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     let (mark, _) =
                         ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
-                    Self::brand_mark(ui.painter(), mark.center(), 13.0);
+                    let front = match self.theme {
+                        ThemeMode::Dark => theme::brand::CRIMSON_BRIGHT,
+                        ThemeMode::Light => theme::brand::CRIMSON,
+                    };
+                    Self::brand_mark(ui.painter(), mark.center(), 13.0, front);
                     ui.vertical(|ui| {
                         ui.label(
                             egui::RichText::new("HIGH BLOSSOM GLASS")
                                 .strong()
-                                .size(15.0)
+                                .size(theme::text::SUBHEAD)
                                 .color(ui.visuals().text_color()),
                         );
                         ui.label(
                             egui::RichText::new("Material Cut - Glass Cutting Optimizer")
                                 .weak()
-                                .size(10.5),
+                                .size(theme::text::CAPTION),
                         );
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1158,12 +1415,14 @@ impl eframe::App for MaterialCutApp {
                         if ui.button("Open").on_hover_text("Ctrl+O").clicked() {
                             self.open_project_file();
                         }
-                        let new_btn =
-                            egui::Button::new(egui::RichText::new("New Project").strong())
-                                .fill(self.accent())
-                                .rounding(6.0);
-                        if ui
-                            .add(new_btn)
+                        let pal = self.pal();
+                        let new_btn = primary_button(ui, pal, |ui| {
+                            ui.add(
+                                egui::Button::new(egui::RichText::new("New Project").strong())
+                                    .rounding(theme::radius::DEFAULT),
+                            )
+                        });
+                        if new_btn
                             .on_hover_text("Start a fresh project (Ctrl+N)")
                             .clicked()
                         {
@@ -1283,65 +1542,83 @@ impl eframe::App for MaterialCutApp {
         egui::TopBottomPanel::bottom("status_bar")
             .frame(
                 egui::Frame::none()
-                    .fill(self.visuals().extreme_bg_color)
-                    .inner_margin(egui::Margin::symmetric(12.0, 6.0)),
+                    .fill(self.pal().surface_sunken)
+                    .inner_margin(egui::Margin::symmetric(
+                        theme::space::PANEL_MARGIN_X,
+                        theme::space::PANEL_MARGIN_Y,
+                    )),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     if let Some(task) = &self.busy_task {
                         ui.spinner();
-                        ui.label(egui::RichText::new(&task.label).size(12.0).weak());
+                        ui.label(
+                            egui::RichText::new(&task.label)
+                                .size(theme::text::SMALL)
+                                .weak(),
+                        );
                     } else if self.calc_task.is_some() {
                         ui.spinner();
                         ui.label(
                             egui::RichText::new("Calculating layout...")
-                                .size(12.0)
+                                .size(theme::text::SMALL)
                                 .weak(),
                         );
                     } else {
-                        let msg = egui::RichText::new(&self.status_message).size(12.0);
+                        // On the cover page a zeroed "Calculated: 0 sheets" is
+                        // true but useless; the greeting says what to do next.
+                        // Errors still win: a failed open on an empty project
+                        // must not hide behind the welcome text.
+                        let text = if welcome && !self.status_is_error {
+                            WELCOME_STATUS
+                        } else {
+                            &self.status_message
+                        };
+                        let msg = egui::RichText::new(text).size(theme::text::SMALL);
                         if self.status_is_error {
-                            ui.colored_label(RED, msg);
+                            ui.colored_label(self.pal().danger, msg);
                         } else {
                             ui.label(msg);
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.separator();
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "Unit: {}",
-                                self.project.unit_system.label()
-                            ))
-                            .weak()
-                            .size(12.0),
-                        );
-                        ui.separator();
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "Stock lines: {}",
-                                self.project.stock.len()
-                            ))
-                            .weak()
-                            .size(12.0),
-                        );
-                        ui.separator();
-                        ui.label(
-                            egui::RichText::new(format!("Parts: {}", self.project.parts.len()))
-                                .weak()
-                                .size(12.0),
-                        );
+                        let weak = self.pal().text_weak;
+                        // `wrap(false)` is load-bearing: a right-to-left layout
+                        // reports almost no remaining width to each label, so an
+                        // auto-wrapping label collapses to a clipped sliver and
+                        // disappears. This is why these readouts were invisible.
+                        for text in [
+                            format!("Unit: {}", self.project.unit_system.label()),
+                            format!("Stock lines: {}", self.project.stock.len()),
+                            format!("Parts: {}", self.project.parts.len()),
+                        ] {
+                            ui.separator();
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(text)
+                                        .color(weak)
+                                        .size(theme::text::SMALL),
+                                )
+                                .wrap(false),
+                            );
+                        }
                     });
                 });
             });
 
-        egui::SidePanel::left("inputs_panel")
-            .exact_width(430.0)
-            .resizable(true)
-            .show(ctx, |ui| self.render_inputs_panel(ui));
+        // The welcome screen owns the whole window: while there is nothing to
+        // set up, an empty setup form beside the cover page only contradicts
+        // it ("add at least one stock sheet" next to a screen offering "new
+        // project"). The panel appears the moment the project holds anything.
+        if !welcome {
+            egui::SidePanel::left("inputs_panel")
+                .exact_width(430.0)
+                .resizable(true)
+                .show(ctx, |ui| self.render_inputs_panel(ui));
+        }
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            if self.project.stock.is_empty() && self.project.parts.is_empty() {
+            if welcome {
                 self.render_welcome(ui);
             } else {
                 self.render_results_panel(ui);
@@ -1382,6 +1659,7 @@ impl eframe::App for MaterialCutApp {
 
         // ...and this after everything that could have changed the project.
         self.end_edit_frame();
+        self.sync_settings();
     }
 }
 
@@ -1415,7 +1693,7 @@ impl MaterialCutApp {
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.label(format!("{} has unsaved changes.", name));
-                ui.add_space(4.0);
+                ui.add_space(theme::space::TIGHT);
                 ui.label(
                     egui::RichText::new(match action {
                         PendingAction::Exit => "Save them before closing?",
@@ -1423,16 +1701,18 @@ impl MaterialCutApp {
                     })
                     .weak(),
                 );
-                ui.add_space(12.0);
+                ui.add_space(theme::space::GROUP);
                 ui.horizontal(|ui| {
                     let save_label = if can_save_in_place {
                         "Save and continue"
                     } else {
                         "Save as..."
                     };
-                    let save = egui::Button::new(egui::RichText::new(save_label).strong())
-                        .fill(self.accent());
-                    if ui.add(save).clicked() {
+                    let pal = self.pal();
+                    let save = primary_button(ui, pal, |ui| {
+                        ui.add(egui::Button::new(egui::RichText::new(save_label).strong()))
+                    });
+                    if save.clicked() {
                         choice = Some(ConfirmChoice::Save);
                     }
                     if ui.button("Discard changes").clicked() {
@@ -1476,71 +1756,169 @@ enum ConfirmChoice {
 
 impl MaterialCutApp {
     fn render_welcome(&mut self, ui: &mut egui::Ui) {
-        let height = ui.available_height();
-        ui.vertical_centered(|ui| {
-            ui.add_space(height * 0.14);
-            let (mark, _) = ui.allocate_exact_size(egui::vec2(120.0, 120.0), egui::Sense::hover());
-            Self::brand_mark(ui.painter(), mark.center(), 46.0);
-            ui.add_space(10.0);
-            ui.label(egui::RichText::new("HIGH BLOSSOM GLASS").strong().size(24.0));
-            ui.add_space(4.0);
-            ui.label(
-                egui::RichText::new("Material Cut - Glass Cutting Optimizer")
-                    .weak()
-                    .size(13.0),
-            );
-            ui.add_space(6.0);
-            ui.label(
-                egui::RichText::new(
-                    "Define your stock sheets, cutting settings and required cuts to optimize a layout.",
-                )
+        // The page owns the whole window, so its content sits in a centred
+        // column of capped width: without the cap a wide window stretches one
+        // line of prose and the gallery row edge to edge, which reads as an
+        // accident of window size rather than as a designed page.
+        //
+        // Centred vertically when it fits and scrolling when it does not - at
+        // the minimum window size the cover plus the gallery is taller than
+        // the panel, and clipped cards read as a bug rather than as "scroll".
+        // The lead space comes from the content height measured last frame; a
+        // one-frame lag on a page this quiet is invisible.
+        let visible_h = ui.available_height();
+        let lead = ((visible_h - self.welcome_content_h) / 2.0).max(theme::space::SECTION);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            // The centring lead leaves a hair of nominal overflow at heights
+            // where the page almost fits, which painted a full-height bar
+            // down the cover's right edge. Wheel and trackpad still scroll
+            // the page; a bar adds nothing to a cover page.
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                // `vertical_centered` centres the column itself, not just its
+                // contents: the scroll region lays items out left-aligned, so
+                // without it a wide window parks the whole page against the
+                // left edge and leaves the right half of the glass empty.
+                ui.vertical_centered(|ui| {
+                    let col_w = ui.available_width().min(WELCOME_COLUMN_W);
+                    let body = ui.allocate_ui_with_layout(
+                        egui::vec2(col_w, ui.available_height()),
+                        egui::Layout::top_down(egui::Align::Center),
+                        |ui| self.render_welcome_body(ui, lead),
+                    );
+                    // The body's rect includes the lead space added to centre
+                    // it; subtracting that back out stops the measurement
+                    // feeding into itself and drifting off frame after frame.
+                    self.welcome_content_h = (body.response.rect.height() - lead).max(0.0);
+                });
+            });
+    }
+
+    fn render_welcome_body(&mut self, ui: &mut egui::Ui, lead: f32) {
+        ui.add_space(lead);
+        let (mark, _) = ui.allocate_exact_size(egui::vec2(120.0, 120.0), egui::Sense::hover());
+        let front = match self.theme {
+            ThemeMode::Dark => theme::brand::CRIMSON_BRIGHT,
+            ThemeMode::Light => theme::brand::CRIMSON,
+        };
+        Self::brand_mark(ui.painter(), mark.center(), 46.0, front);
+        ui.add_space(theme::space::GROUP);
+        ui.label(
+            egui::RichText::new("HIGH BLOSSOM GLASS")
+                .strong()
+                .size(theme::text::TITLE),
+        );
+        ui.add_space(theme::space::TIGHT);
+        ui.label(
+            egui::RichText::new("Material Cut - Glass Cutting Optimizer")
                 .weak()
-                .size(12.0),
-            );
-            ui.add_space(24.0);
-            ui.horizontal(|ui| {
-                ui.add_space((ui.available_width() - 330.0).max(0.0) / 2.0);
-                let btn = egui::Button::new(egui::RichText::new("New Project").size(16.0).strong())
-                    .fill(self.accent())
-                    .rounding(8.0)
-                    .min_size(egui::vec2(170.0, 42.0));
-                if ui.add(btn).clicked() {
-                    self.open_new_project_dialog();
-                }
-                if ui
-                    .add(egui::Button::new("Open project...").min_size(egui::vec2(140.0, 42.0)))
-                    .on_hover_text("Open an existing .hgb project (Ctrl+O)")
-                    .clicked()
-                {
-                    self.open_project_file();
-                }
+                .size(theme::text::BODY),
+        );
+        ui.add_space(theme::space::SNUG);
+        ui.label(
+            egui::RichText::new(
+                "Define your stock sheets, cutting settings and required cuts to optimize a layout.",
+            )
+            .weak()
+            .size(theme::text::SMALL),
+        );
+        ui.add_space(theme::space::SECTION);
+        // Centred by hand, like the step cards and the gallery row below: a
+        // horizontal child reports the column width rather than its content
+        // width to the centre-aligning layout, so a plain row parks against
+        // the left edge. Both buttons carry fixed widths, which makes the
+        // pair's width known without laying it out - and keeps the indent
+        // from drifting when a label changes, which is what the old
+        // half-available-width space got wrong.
+        let row_w = WELCOME_BTN_PRIMARY_W + WELCOME_BTN_SECOND_W + ui.spacing().item_spacing.x;
+        ui.horizontal(|ui| {
+            let avail = ui.available_width();
+            if avail > row_w {
+                ui.add_space((avail - row_w) / 2.0);
+            }
+            let pal = self.pal();
+            let btn = primary_button(ui, pal, |ui| {
+                ui.add(
+                    egui::Button::new(
+                        egui::RichText::new("New Project")
+                            .size(theme::text::SUBHEAD)
+                            .strong(),
+                    )
+                    .rounding(theme::radius::CARD)
+                    .min_size(egui::vec2(WELCOME_BTN_PRIMARY_W, 42.0)),
+                )
             });
-            ui.add_space(26.0);
-            ui.horizontal_wrapped(|ui| {
-                let indent = (ui.available_width() - 580.0).max(0.0) / 2.0;
-                ui.add_space(indent);
-                for (n, t, d) in [
-                    ("1", "Define stock", "Sheet sizes and quantities on hand"),
-                    ("2", "Add cuts", "Labels, sizes and quantities"),
-                    ("3", "Calculate", "Review layout, waste and orders"),
-                ] {
-                    egui::Frame::none()
-                        .fill(ui.visuals().window_fill)
-                        .rounding(6.0)
-                        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-                        .inner_margin(egui::Margin::same(10.0))
-                        .show(ui, |ui| {
-                            ui.set_min_size(egui::vec2(178.0, 60.0));
-                            ui.horizontal(|ui| {
-                                Self::step_badge(ui, n);
-                                ui.strong(t);
-                            });
-                            ui.label(egui::RichText::new(d).weak().size(11.0));
-                        });
-                }
-            });
-            self.render_recent_gallery(ui);
+            if btn.clicked() {
+                self.open_new_project_dialog();
+            }
+            if ui
+                .add(
+                    egui::Button::new("Open project...")
+                        .min_size(egui::vec2(WELCOME_BTN_SECOND_W, 42.0)),
+                )
+                .on_hover_text("Open an existing .hgb project (Ctrl+O)")
+                .clicked()
+            {
+                self.open_project_file();
+            }
         });
+        ui.add_space(theme::space::SECTION);
+        ui.horizontal_wrapped(|ui| {
+            const CARD_W: f32 = 172.0;
+            const CARD_PAD: f32 = 10.0;
+            let gap = ui.spacing().item_spacing.x;
+            let total = 3.0 * (CARD_W + 2.0 * CARD_PAD) + 2.0 * gap;
+            let avail = ui.available_width();
+            // Indenting a row that does not fit is what clipped the third card.
+            let indent = if avail >= total {
+                (avail - total) / 2.0
+            } else {
+                0.0
+            };
+            ui.add_space(indent);
+            for (n, t, d) in [
+                ("1", "Define stock", "Sheet sizes and quantities on hand"),
+                ("2", "Add cuts", "Labels, sizes and quantities"),
+                ("3", "Calculate", "Review layout, waste and orders"),
+            ] {
+                egui::Frame::none()
+                    .fill(ui.visuals().window_fill)
+                    .rounding(theme::radius::DEFAULT)
+                    .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+                    .inner_margin(egui::Margin::same(CARD_PAD))
+                    .show(ui, |ui| {
+                        // An explicit fixed-size, top-down child: `set_width`
+                        // alone let a long description widen its own card, so the
+                        // three came out different widths and the last one ran off
+                        // the panel.
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(CARD_W, 58.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                // A fixed max alone let a short description
+                                // shrink its own card: the child's used width
+                                // is its content's, so the three cards came
+                                // out ragged and the row off-centre. Pin the
+                                // min as well.
+                                ui.set_min_width(CARD_W);
+                                ui.horizontal(|ui| {
+                                    Self::step_badge(ui, n);
+                                    ui.strong(t);
+                                });
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(d).weak().size(theme::text::CAPTION),
+                                    )
+                                    .wrap(true),
+                                );
+                            },
+                        );
+                    });
+            }
+        });
+        self.render_recent_gallery(ui);
+        ui.add_space(theme::space::SECTION);
     }
 
     /// Thumbnail cards for recently used projects. Cards load lazily, once per file.
@@ -1576,12 +1954,37 @@ impl MaterialCutApp {
             return;
         }
 
-        ui.add_space(30.0);
-        ui.label(egui::RichText::new("Recent projects").strong().size(14.0));
-        ui.add_space(8.0);
+        ui.add_space(theme::space::SECTION);
+        ui.label(
+            egui::RichText::new("Recent projects")
+                .strong()
+                .size(theme::text::BODY),
+        );
+        ui.add_space(theme::space::SNUG);
+        let pal = self.pal();
+        let visible: Vec<PathBuf> = self
+            .recent
+            .iter()
+            .filter(|p| matches!(self.recent_cards.get(*p), Some(Some(_))))
+            .cloned()
+            .collect();
+        // The heading is centred by the enclosing layout but this row is a
+        // full-width child, so it starts at the left margin and the two do not
+        // line up. Same indent trick as the three step cards above: centre the
+        // row only when it actually fits, never indent it off the panel.
+        let gap = ui.spacing().item_spacing.x;
+        let row_w = visible.len() as f32 * (RECENT_CARD_W + 2.0 * RECENT_CARD_PAD)
+            + (visible.len() as f32 - 1.0).max(0.0) * gap;
+        let avail = ui.available_width();
+        let indent = if avail >= row_w {
+            (avail - row_w) / 2.0
+        } else {
+            0.0
+        };
         let mut to_open: Option<PathBuf> = None;
         ui.horizontal_wrapped(|ui| {
-            for path in &self.recent {
+            ui.add_space(indent);
+            for path in &visible {
                 let Some(Some(card)) = self.recent_cards.get(path) else {
                     continue;
                 };
@@ -1590,44 +1993,48 @@ impl MaterialCutApp {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.display().to_string());
                 let resp = egui::Frame::none()
-                    .fill(ui.visuals().window_fill)
-                    .rounding(8.0)
-                    .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-                    .inner_margin(egui::Margin::same(8.0))
+                    .fill(pal.surface_raised)
+                    .rounding(theme::radius::CARD)
+                    .stroke(egui::Stroke::new(1.0_f32, pal.border))
+                    .inner_margin(egui::Margin::same(RECENT_CARD_PAD))
                     .show(ui, |ui| {
-                        ui.set_width(176.0);
-                        let size = egui::vec2(176.0, 132.0);
-                        match &card.texture {
-                            Some(tex) => {
-                                ui.add(egui::Image::new(egui::load::SizedTexture::new(
-                                    tex.id(),
-                                    size,
-                                )));
+                        ui.set_width(RECENT_CARD_W);
+                        // `Frame` gives its content the *parent's* layout, and the
+                        // parent here is a horizontal row. Without this the name,
+                        // the stats and the date all tried to share one line and
+                        // ran out through the card border.
+                        ui.vertical(|ui| {
+                            ui.set_width(RECENT_CARD_W);
+                            let size = egui::vec2(RECENT_CARD_W, 132.0);
+                            match &card.texture {
+                                Some(tex) => {
+                                    ui.add(egui::Image::new(egui::load::SizedTexture::new(
+                                        tex.id(),
+                                        size,
+                                    )));
+                                }
+                                None => {
+                                    ui.allocate_exact_size(size, egui::Sense::hover());
+                                }
                             }
-                            None => {
-                                ui.allocate_exact_size(size, egui::Sense::hover());
-                            }
-                        }
-                        ui.add_space(4.0);
-                        ui.strong(name);
-                        let mut line = format!(
-                            "{} stock, {} cuts",
-                            card.meta.stock_lines, card.meta.part_types
-                        );
-                        if let Some(w) = card.meta.waste_percent {
-                            line.push_str(&format!(
-                                " - {} sheets, {:.1}% waste",
-                                card.meta.sheets, w
-                            ));
-                        }
-                        ui.label(egui::RichText::new(line).weak().size(11.0));
-                        ui.label(
-                            egui::RichText::new(
-                                card.meta.saved_at.format("%Y-%m-%d %H:%M UTC").to_string(),
-                            )
-                            .weak()
-                            .size(11.0),
-                        );
+                            ui.add_space(theme::space::TIGHT);
+                            ui.strong(name);
+                            // Two short lines instead of one long one. The long
+                            // line wrapped to two lines on some cards and one on
+                            // others, which left the row ragged and pushed the
+                            // date out of the card frame entirely.
+                            let facts = format!(
+                                "{} stock \u{00b7} {} cuts \u{00b7} {} sheets",
+                                card.meta.stock_lines, card.meta.part_types, card.meta.sheets
+                            );
+                            ui.label(egui::RichText::new(facts).weak().size(theme::text::CAPTION));
+                            let stamp = card.meta.saved_at.format("%Y-%m-%d").to_string();
+                            let sub = match card.meta.waste_percent {
+                                Some(w) => format!("{:.1}% waste \u{00b7} {}", w, stamp),
+                                None => stamp,
+                            };
+                            ui.label(egui::RichText::new(sub).weak().size(theme::text::CAPTION));
+                        });
                     })
                     .response
                     .interact(egui::Sense::click())
@@ -1653,19 +2060,25 @@ impl MaterialCutApp {
             .frame(
                 egui::Frame::none()
                     .fill(ui.visuals().panel_fill)
-                    .inner_margin(egui::Margin::symmetric(12.0, 10.0)),
+                    .inner_margin(egui::Margin::symmetric(
+                        theme::space::PANEL_MARGIN_X,
+                        theme::space::PANEL_MARGIN_Y,
+                    )),
             )
             .show_inside(ui, |ui| {
                 ui.separator();
                 ui.horizontal(|ui| {
-                    let btn = egui::Button::new(egui::RichText::new("Calculate").strong())
-                        .fill(self.accent())
-                        .rounding(6.0);
                     let w = (ui.available_width() - 64.0).max(120.0);
-                    let clicked = ui
-                        .add_sized([w, 32.0], btn)
-                        .on_hover_text("Recalculate the layout (Ctrl+Enter)")
-                        .clicked();
+                    let pal = self.pal();
+                    let clicked = primary_button(ui, pal, |ui| {
+                        ui.add_sized(
+                            [w, 32.0],
+                            egui::Button::new(egui::RichText::new("Calculate").strong())
+                                .rounding(theme::radius::DEFAULT),
+                        )
+                    })
+                    .on_hover_text("Recalculate the layout (Ctrl+Enter)")
+                    .clicked();
                     ui.checkbox(&mut self.auto_calculate, "Auto")
                         .on_hover_text("Recalculate automatically when inputs change");
                     // The automatic case is handled by `tick_calculation`, which
@@ -1677,8 +2090,8 @@ impl MaterialCutApp {
                 if self.needs_recalculate && !self.auto_calculate {
                     ui.label(
                         egui::RichText::new("Inputs changed - results are out of date")
-                            .size(11.0)
-                            .color(AMBER),
+                            .size(theme::text::CAPTION)
+                            .color(self.pal().warning),
                     );
                 }
             });
@@ -1694,39 +2107,50 @@ impl MaterialCutApp {
 
         // Global unit control, one place only
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Project setup").strong().size(15.0));
+            ui.label(
+                egui::RichText::new("Project setup")
+                    .strong()
+                    .size(theme::text::SUBHEAD),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .selectable_label(self.project.unit_system == UnitSystem::Imperial, "in")
-                    .on_hover_text("Imperial (inches)")
-                    .clicked()
-                {
-                    self.set_unit_system(UnitSystem::Imperial);
+                // The segment row is its own left-to-right child, so the
+                // options keep their declared order even inside this
+                // right-to-left parent; the label lands to their left.
+                let picked = segmented(
+                    ui,
+                    self.pal(),
+                    self.project.unit_system,
+                    &[(UnitSystem::Metric, "mm"), (UnitSystem::Imperial, "in")],
+                );
+                if let Some(unit) = picked {
+                    self.set_unit_system(unit);
                 }
-                if ui
-                    .selectable_label(self.project.unit_system == UnitSystem::Metric, "mm")
-                    .on_hover_text("Metric (millimetres)")
-                    .clicked()
-                {
-                    self.set_unit_system(UnitSystem::Metric);
-                }
-                ui.label(egui::RichText::new("Units").weak().size(11.0));
+                ui.label(
+                    egui::RichText::new("Units")
+                        .weak()
+                        .size(theme::text::CAPTION),
+                );
             });
         });
-        ui.add_space(6.0);
+        ui.add_space(theme::space::SNUG);
 
         // ---- Step 1: stock ----
         Self::step_card(ui, "1", "Stock sheets", |ui| {
             let dups = self.project.duplicate_sheet_nos();
             let mut to_remove_stock: Option<usize> = None;
             egui::Grid::new("stock_grid").striped(true).show(ui, |ui| {
-                ui.strong("Sheet No");
-                ui.strong(format!("Width ({})", unit));
-                ui.strong(format!("Length ({})", unit));
-                ui.strong("In stock");
-                ui.strong("Orderable");
-                ui.strong("");
-                ui.end_row();
+                // A header row above nothing reads as a broken table; the empty
+                // state below it already explains what to do.
+                if !self.project.stock.is_empty() {
+                    ui.strong("Sheet No");
+                    ui.strong(format!("Width ({})", unit));
+                    ui.strong(format!("Length ({})", unit));
+                    ui.strong("In stock");
+                    ui.strong("Orderable");
+                    ui.strong("");
+                    ui.end_row();
+                }
+                let danger = self.pal().danger;
                 for (i, sheet) in self.project.stock.iter_mut().enumerate() {
                     let bad_no =
                         sheet.sheet_no.trim().is_empty() || dups.contains(&sheet.sheet_no);
@@ -1734,7 +2158,7 @@ impl MaterialCutApp {
                         .desired_width(70.0)
                         .hint_text("S-001");
                     if bad_no {
-                        edit = edit.text_color(RED);
+                        edit = edit.text_color(danger);
                     }
                     changed |= ui.add(edit).changed();
                     changed |= drag_value(ui, egui::DragValue::new(&mut sheet.width).speed(1.0).clamp_range(1.0..=MAX_DIMENSION))
@@ -1769,18 +2193,31 @@ impl MaterialCutApp {
                 changed = true;
             }
             if self.project.stock.is_empty() {
-                ui.colored_label(RED, "Add at least one stock sheet to place parts.");
+                // Guidance, not an error: a brand-new project has no stock yet,
+                // and painting that in `danger` makes a correct empty state look
+                // broken before the user has done anything wrong. It escalates to
+                // `warning` only once there are parts waiting to be placed.
+                let (colour, size) = if self.project.parts.is_empty() {
+                    (self.pal().text_weak, theme::text::SMALL)
+                } else {
+                    (self.pal().warning, theme::text::BODY)
+                };
+                ui.label(
+                    egui::RichText::new("Add at least one stock sheet to place parts.")
+                        .color(colour)
+                        .size(size),
+                );
             }
             if !dups.is_empty() {
                 ui.colored_label(
-                    RED,
+                    self.pal().danger,
                     format!("Sheet numbers must be unique: {}", dups.join(", ")),
                 );
             }
             ui.label(
                 egui::RichText::new("Uncheck Orderable for remnants and one-off offcuts.")
                     .weak()
-                    .size(11.0),
+                    .size(theme::text::CAPTION),
             );
         });
 
@@ -1815,18 +2252,22 @@ impl MaterialCutApp {
                     ui.end_row();
                     ui.label("Sheet choice:");
                     ui.horizontal_wrapped(|ui| {
-                        for policy in [
-                            SheetPolicy::BestYield,
-                            SheetPolicy::SmallestFirst,
-                            SheetPolicy::LargestFirst,
-                        ] {
-                            changed |= ui
-                                .selectable_value(
-                                    &mut self.project.sheet_policy,
-                                    policy,
-                                    policy.label(),
-                                )
-                                .changed();
+                        let picked = segmented(
+                            ui,
+                            self.pal(),
+                            self.project.sheet_policy,
+                            &[
+                                (SheetPolicy::BestYield, SheetPolicy::BestYield.label()),
+                                (
+                                    SheetPolicy::SmallestFirst,
+                                    SheetPolicy::SmallestFirst.label(),
+                                ),
+                                (SheetPolicy::LargestFirst, SheetPolicy::LargestFirst.label()),
+                            ],
+                        );
+                        if let Some(policy) = picked {
+                            self.project.sheet_policy = policy;
+                            changed = true;
                         }
                     });
                     ui.end_row();
@@ -1840,7 +2281,7 @@ impl MaterialCutApp {
             ui.label(
                 egui::RichText::new("Extra sheets are reported as \"to order\".")
                     .weak()
-                    .size(11.0),
+                    .size(theme::text::CAPTION),
             );
         });
 
@@ -1848,12 +2289,16 @@ impl MaterialCutApp {
         Self::step_card(ui, "3", "Required cuts", |ui| {
             let mut to_remove: Option<usize> = None;
             egui::Grid::new("parts_grid").striped(true).show(ui, |ui| {
-                ui.strong("Label");
-                ui.strong(format!("Width ({})", unit));
-                ui.strong(format!("Length ({})", unit));
-                ui.strong("Qty");
-                ui.strong("");
-                ui.end_row();
+                // A header row above nothing reads as a broken table; the empty
+                // state below it already explains what to do.
+                if !self.project.parts.is_empty() {
+                    ui.strong("Label");
+                    ui.strong(format!("Width ({})", unit));
+                    ui.strong(format!("Length ({})", unit));
+                    ui.strong("Qty");
+                    ui.strong("");
+                    ui.end_row();
+                }
                 for (i, part) in self.project.parts.iter_mut().enumerate() {
                     changed |= ui
                         .add(
@@ -1901,10 +2346,31 @@ impl MaterialCutApp {
                         .push(Part::new(String::new(), 0.0, 0.0, 1));
                     changed = true;
                 }
-                if ui.small_button("Clear all").clicked() {
-                    self.project.parts.clear();
-                    changed = true;
-                }
+                // Right-aligned, frameless, in the danger colour, and disabled when
+                // there is nothing to clear. It used to sit one pixel from
+                // "+ Add cut" with identical size and weight, which made a mis-click
+                // indistinguishable from a hit.
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let empty = self.project.parts.is_empty();
+                    let clear = egui::Button::new(
+                        egui::RichText::new("Clear all")
+                            .size(theme::text::SMALL)
+                            .color(self.pal().danger),
+                    )
+                    .frame(false);
+                    if ui
+                        .add_enabled(!empty, clear)
+                        .on_hover_text(if empty {
+                            "There are no cuts to clear"
+                        } else {
+                            "Remove every cut (Ctrl+Z to undo)"
+                        })
+                        .clicked()
+                    {
+                        self.project.parts.clear();
+                        changed = true;
+                    }
+                });
             });
         });
 
@@ -1912,7 +2378,7 @@ impl MaterialCutApp {
             self.mark_inputs_changed();
             self.project_dirty = true;
         }
-        ui.add_space(4.0);
+        ui.add_space(theme::space::TIGHT);
     }
 
     // ---------------------------------------------------------------- shared widgets
@@ -1935,18 +2401,22 @@ impl MaterialCutApp {
         let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
         egui::Frame::none()
             .fill(fill)
-            .rounding(6.0)
+            .rounding(theme::radius::DEFAULT)
             .stroke(stroke)
             .inner_margin(egui::Margin::same(12.0))
             .show(ui, |ui| {
+                // Fill the column. The frame sizes itself to its content, so a
+                // card whose rows happen to be narrow ("Cutting rules") came
+                // out narrower than its neighbours and the column read ragged.
+                ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
                     Self::step_badge(ui, step);
-                    ui.label(egui::RichText::new(title).strong().size(14.0));
+                    ui.label(egui::RichText::new(title).strong().size(theme::text::BODY));
                 });
-                ui.add_space(4.0);
+                ui.add_space(theme::space::TIGHT);
                 body(ui);
             });
-        ui.add_space(8.0);
+        ui.add_space(theme::space::SNUG);
     }
 
     fn section_card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
@@ -1955,49 +2425,77 @@ impl MaterialCutApp {
         let accent = ui.visuals().selection.bg_fill;
         egui::Frame::none()
             .fill(fill)
-            .rounding(6.0)
+            .rounding(theme::radius::DEFAULT)
             .stroke(stroke)
             .inner_margin(egui::Margin::same(12.0))
             .show(ui, |ui| {
+                // Fill the column, for the same reason as `step_card`.
+                ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
                     let (bar, _) =
                         ui.allocate_exact_size(egui::vec2(3.0, 14.0), egui::Sense::hover());
                     ui.painter().rect_filled(bar, 2.0, accent);
-                    ui.label(egui::RichText::new(title).strong().size(15.0));
+                    ui.label(
+                        egui::RichText::new(title)
+                            .strong()
+                            .size(theme::text::SUBHEAD),
+                    );
                 });
-                ui.add_space(2.0);
+                ui.add_space(theme::space::HAIRLINE);
                 body(ui);
             });
-        ui.add_space(6.0);
+        ui.add_space(theme::space::SNUG);
     }
 
     /// Fixed-width KPI card. Width is locked so the grid pitch is exact and
     /// cards can never paint outside the panel.
-    fn kpi(ui: &mut egui::Ui, label: &str, value: &str, value_color: egui::Color32, big: bool) {
+    ///
+    /// Two tiers, and the difference between them is *size only*: both use the
+    /// same label size, the same padding and the same surface. Before this the
+    /// tiers also differed by half a point of label size and two points of
+    /// padding, which read as sloppiness rather than as hierarchy.
+    fn kpi(
+        ui: &mut egui::Ui,
+        pal: theme::Palette,
+        label: &str,
+        value: &str,
+        value_color: egui::Color32,
+        big: bool,
+        hint: &str,
+    ) {
         egui::Frame::none()
-            .fill(ui.visuals().window_fill)
-            .rounding(6.0)
-            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-            .inner_margin(egui::Margin::symmetric(10.0, if big { 9.0 } else { 7.0 }))
+            .fill(pal.surface_raised)
+            .rounding(theme::radius::DEFAULT)
+            .stroke(egui::Stroke::new(1.0_f32, pal.border))
+            .inner_margin(egui::Margin::symmetric(
+                theme::space::GROUP,
+                theme::space::SNUG,
+            ))
             .show(ui, |ui| {
-                ui.set_min_width(150.0);
-                ui.set_max_width(150.0);
-                ui.set_min_height(if big { 58.0 } else { 44.0 });
+                ui.set_min_width(KPI_WIDTH);
+                ui.set_max_width(KPI_WIDTH);
                 ui.vertical(|ui| {
-                    ui.label(
-                        egui::RichText::new(label)
-                            .weak()
-                            .size(if big { 10.5 } else { 10.0 }),
-                    );
-                    ui.add_space(2.0);
+                    ui.label(egui::RichText::new(label).weak().size(theme::text::CAPTION));
+                    ui.add_space(theme::space::HAIRLINE);
                     ui.label(
                         egui::RichText::new(value)
                             .strong()
-                            .size(if big { 22.0 } else { 14.0 })
+                            .size(if big {
+                                theme::text::TITLE
+                            } else {
+                                theme::text::SUBHEAD
+                            })
                             .color(value_color),
                     );
                 });
-            });
+            })
+            // The labels are shop shorthand ("To order", "Unplaced"), and
+            // whether "waste" includes offcuts is exactly the kind of
+            // definition a reader should not have to guess. The card is one
+            // quiet rectangle, so the hint lives on hover rather than in a
+            // footnote under every figure.
+            .response
+            .on_hover_text(hint);
     }
 
     // ---------------------------------------------------------------- new project dialog
@@ -2006,25 +2504,26 @@ impl MaterialCutApp {
         let unit = self.new_project.unit.label();
         ui.horizontal(|ui| {
             ui.label("Unit system:");
-            if ui
-                .selectable_label(self.new_project.unit == UnitSystem::Metric, "Metric (mm)")
-                .clicked()
-            {
-                self.new_project.unit = UnitSystem::Metric;
-            }
-            if ui
-                .selectable_label(
-                    self.new_project.unit == UnitSystem::Imperial,
-                    "Imperial (in)",
-                )
-                .clicked()
-            {
-                self.new_project.unit = UnitSystem::Imperial;
+            let picked = segmented(
+                ui,
+                self.pal(),
+                self.new_project.unit,
+                &[
+                    (UnitSystem::Metric, "Metric (mm)"),
+                    (UnitSystem::Imperial, "Imperial (in)"),
+                ],
+            );
+            if let Some(unit) = picked {
+                self.new_project.unit = unit;
             }
         });
         ui.separator();
 
-        ui.label(egui::RichText::new("Stock sheet").strong().size(14.0));
+        ui.label(
+            egui::RichText::new("Stock sheet")
+                .strong()
+                .size(theme::text::BODY),
+        );
         egui::Grid::new("np_stock_grid")
             .num_columns(2)
             .spacing([12.0, 7.0])
@@ -2068,11 +2567,15 @@ impl MaterialCutApp {
         ui.label(
             egui::RichText::new("More stock lines can be added later in the setup panel.")
                 .weak()
-                .size(11.0),
+                .size(theme::text::CAPTION),
         );
         ui.separator();
 
-        ui.label(egui::RichText::new("Cutting rules").strong().size(14.0));
+        ui.label(
+            egui::RichText::new("Cutting rules")
+                .strong()
+                .size(theme::text::BODY),
+        );
         egui::Grid::new("np_settings_grid")
             .num_columns(2)
             .spacing([12.0, 7.0])
@@ -2102,7 +2605,11 @@ impl MaterialCutApp {
             });
         ui.separator();
 
-        ui.label(egui::RichText::new("Required cuts").strong().size(14.0));
+        ui.label(
+            egui::RichText::new("Required cuts")
+                .strong()
+                .size(theme::text::BODY),
+        );
         egui::ScrollArea::vertical()
             .max_height(180.0)
             .auto_shrink([false, true])
@@ -2111,12 +2618,16 @@ impl MaterialCutApp {
                 egui::Grid::new("np_parts_grid")
                     .striped(true)
                     .show(ui, |ui| {
-                        ui.strong("Label");
-                        ui.strong(format!("Width ({})", unit));
-                        ui.strong(format!("Length ({})", unit));
-                        ui.strong("Qty");
-                        ui.strong("");
-                        ui.end_row();
+                        // A header row above nothing reads as a broken table; the empty
+                        // state below it already explains what to do.
+                        if !self.new_project.parts.is_empty() {
+                            ui.strong("Label");
+                            ui.strong(format!("Width ({})", unit));
+                            ui.strong(format!("Length ({})", unit));
+                            ui.strong("Qty");
+                            ui.strong("");
+                            ui.end_row();
+                        }
                         for (i, p) in self.new_project.parts.iter_mut().enumerate() {
                             ui.add(
                                 egui::TextEdit::singleline(&mut p.label)
@@ -2166,7 +2677,7 @@ impl MaterialCutApp {
                 ui.label(
                     egui::RichText::new("Rows with quantity 0 are skipped.")
                         .weak()
-                        .size(10.5),
+                        .size(theme::text::CAPTION),
                 );
             }
         });
@@ -2174,18 +2685,23 @@ impl MaterialCutApp {
 
         let error = self.new_project.validation_error();
         if let Some(e) = &error {
-            ui.colored_label(RED, e);
+            ui.colored_label(self.pal().danger, e);
         }
         ui.horizontal(|ui| {
             if ui.button("Cancel").clicked() {
                 self.new_project.open = false;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let create_btn = egui::Button::new(egui::RichText::new("Create Project").strong())
-                    .fill(self.accent())
-                    .rounding(6.0);
+                let pal = self.pal();
                 // Disabled (not hidden) when invalid, so the footer layout is stable
-                if ui.add_enabled(error.is_none(), create_btn).clicked() {
+                let create_btn = primary_button(ui, pal, |ui| {
+                    ui.add_enabled(
+                        error.is_none(),
+                        egui::Button::new(egui::RichText::new("Create Project").strong())
+                            .rounding(theme::radius::DEFAULT),
+                    )
+                });
+                if create_btn.clicked() {
                     self.create_project_from_dialog();
                 }
             });
@@ -2222,10 +2738,10 @@ impl MaterialCutApp {
             // failed and the status bar is already explaining why. Nothing is
             // requested here - `tick_calculation` owns when a calculation starts.
             ui.vertical_centered(|ui| {
-                ui.add_space(60.0);
+                ui.add_space(theme::space::SECTION * 2.0);
                 if self.calc_task.is_some() {
                     ui.spinner();
-                    ui.add_space(6.0);
+                    ui.add_space(theme::space::SNUG);
                     ui.label(egui::RichText::new("Calculating layout...").weak());
                 } else if !self.status_is_error {
                     ui.label(
@@ -2247,81 +2763,126 @@ impl MaterialCutApp {
         let sum = &result.summary;
         let text_color = ui.visuals().text_color();
 
-        // Stale-results feedback
+        // Stale-results feedback. The amber text carries the meaning; the raised
+        // surface and border make it read as a banner rather than as another row
+        // of the panel.
         if self.needs_recalculate && !self.auto_calculate {
+            let pal = self.pal();
             egui::Frame::none()
-                .fill(ui.visuals().faint_bg_color)
-                .rounding(6.0)
-                .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                .fill(pal.surface_raised)
+                .rounding(theme::radius::DEFAULT)
+                .stroke(egui::Stroke::new(1.0_f32, pal.warning))
+                .inner_margin(egui::Margin::symmetric(
+                    theme::space::GROUP,
+                    theme::space::TIGHT,
+                ))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.colored_label(AMBER, "Inputs changed - results are out of date.");
+                        ui.colored_label(pal.warning, "Inputs changed - results are out of date.");
                         if ui.button("Recalculate").clicked() {
                             do_recalc = true;
                         }
                     });
                 });
-            ui.add_space(4.0);
+            ui.add_space(theme::space::TIGHT);
         }
 
         // KPI tier 1: decision-critical numbers. Tier 2: supporting areas.
-        let big: Vec<(&str, String, egui::Color32)> = vec![
-            ("Sheets needed", sum.sheets_needed.to_string(), text_color),
+        // Each card carries a one-line definition on hover: the labels are
+        // shop shorthand, and whether "waste" includes offcuts is exactly the
+        // kind of thing a reader should not have to guess.
+        let big: Vec<(&str, String, egui::Color32, &str)> = vec![
+            (
+                "Sheets needed",
+                sum.sheets_needed.to_string(),
+                text_color,
+                "Sheets this job consumes in total, from stock plus any ordered in.",
+            ),
             (
                 "To order",
                 sum.sheets_to_order.to_string(),
                 if sum.sheets_to_order > 0 {
-                    RED
+                    self.pal().danger
                 } else {
                     text_color
                 },
+                "Sheets stock on hand does not cover - these must be purchased.",
             ),
             (
                 "Unplaced",
                 sum.unplaced_units.to_string(),
                 if sum.unplaced_units > 0 {
-                    RED
+                    self.pal().danger
                 } else {
                     text_color
                 },
+                "Cut units that fit on no sheet: too large, or stock ran out.",
             ),
             (
                 "Total waste",
                 format!("{:.1}%", sum.total_waste_percent),
                 text_color,
+                "Share of consumed sheet area that is neither cut nor reusable offcut.",
             ),
         ];
-        let small: Vec<(&str, String, egui::Color32)> = vec![
-            ("From stock", sum.sheets_from_stock.to_string(), text_color),
-            ("Used area", self.fmt_area(sum.used_area), text_color),
-            ("Waste area", self.fmt_area(sum.waste_area), text_color),
-            ("Reusable offcut", self.fmt_area(sum.offcut_area), GREEN),
+        let small: Vec<(&str, String, egui::Color32, &str)> = vec![
+            (
+                "From stock",
+                sum.sheets_from_stock.to_string(),
+                text_color,
+                "Sheets taken from existing stock, as opposed to ordered in.",
+            ),
+            (
+                "Used area",
+                self.fmt_area(sum.used_area),
+                text_color,
+                "Area covered by placed cuts across every sheet.",
+            ),
+            (
+                "Waste area",
+                self.fmt_area(sum.waste_area),
+                text_color,
+                "Area lost to kerf, edge trim and unusable remnants.",
+            ),
+            (
+                "Reusable offcut",
+                self.fmt_area(sum.offcut_area),
+                self.pal().success,
+                "Leftovers at least the minimum offcut size - keepable for later jobs.",
+            ),
         ];
-        // Exact pitch: 150 content + 20 frame margin + 10 spacing.
-        let pitch = 180.0;
-        let avail = (ui.available_width() - 8.0).max(pitch);
-        let per_row = (((avail + 10.0) / pitch).floor() as usize).max(1);
+        // Pitch derived from the card itself rather than hardcoded, so changing
+        // the card padding cannot silently desynchronise the grid from the width
+        // used to decide how many cards fit per row.
+        let gap = theme::space::SNUG;
+        let pitch = KPI_WIDTH + 2.0 * theme::space::GROUP + gap;
+        let avail = (ui.available_width() - gap).max(pitch);
+        let per_row = (((avail + gap) / pitch).floor() as usize).max(1);
         egui::Frame::none()
-            .fill(ui.visuals().panel_fill)
-            .inner_margin(egui::Margin::symmetric(4.0, 8.0))
+            .fill(self.pal().surface)
+            .inner_margin(egui::Margin::symmetric(
+                theme::space::TIGHT,
+                theme::space::SNUG,
+            ))
             .show(ui, |ui| {
+                let pal = self.pal();
                 for chunk in big.chunks(per_row) {
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
-                        for (l, v, c) in chunk {
-                            Self::kpi(ui, l, v, *c, true);
+                        ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
+                        for (l, v, c, h) in chunk {
+                            Self::kpi(ui, pal, l, v, *c, true, h);
                         }
                     });
-                    ui.add_space(2.0);
+                    ui.add_space(theme::space::HAIRLINE);
                 }
                 for chunk in small.chunks(per_row) {
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
-                        for (l, v, c) in chunk {
-                            Self::kpi(ui, l, v, *c, false);
+                        ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
+                        for (l, v, c, h) in chunk {
+                            Self::kpi(ui, pal, l, v, *c, false, h);
                         }
                     });
-                    ui.add_space(2.0);
+                    ui.add_space(theme::space::HAIRLINE);
                 }
             });
         ui.separator();
@@ -2380,32 +2941,62 @@ impl MaterialCutApp {
                                 self.project.unit_system.label()
                             ));
                             if sheet.from_order {
-                                ui.colored_label(RED, "TO ORDER");
+                                ui.colored_label(self.pal().danger, "TO ORDER");
                             }
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
+                                    // Fixed cluster, always the same width: a control
+                                    // that appears and disappears as you zoom moves the
+                                    // buttons out from under the pointer mid-gesture.
                                     let view_moved = (self.canvas_zoom - 1.0).abs() > 0.001
                                         || self.canvas_offset != egui::Vec2::ZERO;
-                                    if view_moved && ui.small_button("Reset view").clicked() {
+                                    let square =
+                                        egui::vec2(theme::INTERACT_HEIGHT, theme::INTERACT_HEIGHT);
+                                    if ui
+                                        .add_enabled(
+                                            view_moved,
+                                            egui::Button::new("Fit")
+                                                .min_size(egui::vec2(44.0, theme::INTERACT_HEIGHT)),
+                                        )
+                                        .on_hover_text("Reset zoom and pan (Ctrl+0)")
+                                        .clicked()
+                                    {
                                         self.canvas_zoom = 1.0;
                                         self.canvas_offset = egui::Vec2::ZERO;
                                     }
-                                    if ui.small_button("+").on_hover_text("Zoom in").clicked() {
-                                        self.canvas_zoom =
-                                            (self.canvas_zoom * 1.25).clamp(0.1, 5.0);
+                                    if ui
+                                        .add(egui::Button::new("+").min_size(square))
+                                        .on_hover_text("Zoom in (Ctrl+=)")
+                                        .clicked()
+                                    {
+                                        self.canvas_zoom = (self.canvas_zoom * 1.25).clamp(
+                                            crate::settings::ZOOM_MIN,
+                                            crate::settings::ZOOM_MAX,
+                                        );
                                     }
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "{:.0}%",
-                                            self.canvas_zoom * 100.0
-                                        ))
-                                        .weak()
-                                        .size(11.0),
+                                    // Fixed width so the percentage never reflows the row
+                                    // between 100% and 9%.
+                                    ui.add_sized(
+                                        egui::vec2(46.0, theme::INTERACT_HEIGHT),
+                                        egui::Label::new(
+                                            egui::RichText::new(format!(
+                                                "{:.0}%",
+                                                self.canvas_zoom * 100.0
+                                            ))
+                                            .color(self.pal().text_weak)
+                                            .size(theme::text::SMALL),
+                                        ),
                                     );
-                                    if ui.small_button("-").on_hover_text("Zoom out").clicked() {
-                                        self.canvas_zoom =
-                                            (self.canvas_zoom / 1.25).clamp(0.1, 5.0);
+                                    if ui
+                                        .add(egui::Button::new("−").min_size(square))
+                                        .on_hover_text("Zoom out (Ctrl+-)")
+                                        .clicked()
+                                    {
+                                        self.canvas_zoom = (self.canvas_zoom / 1.25).clamp(
+                                            crate::settings::ZOOM_MIN,
+                                            crate::settings::ZOOM_MAX,
+                                        );
                                     }
                                 },
                             );
@@ -2456,13 +3047,13 @@ impl MaterialCutApp {
                                     ui.label(u.required.to_string());
                                     let remaining = egui::RichText::new(u.remaining.to_string());
                                     ui.label(if u.in_stock > 0 && u.remaining == 0 {
-                                        remaining.color(AMBER)
+                                        remaining.color(self.pal().warning)
                                     } else {
                                         remaining
                                     });
                                     let order = egui::RichText::new(u.shortfall.to_string());
                                     ui.label(if u.shortfall > 0 {
-                                        order.color(RED).strong()
+                                        order.color(self.pal().danger).strong()
                                     } else {
                                         order
                                     });
@@ -2487,7 +3078,7 @@ impl MaterialCutApp {
                                 let to_order =
                                     egui::RichText::new(sum.sheets_to_order.to_string()).strong();
                                 ui.label(if sum.sheets_to_order > 0 {
-                                    to_order.color(RED)
+                                    to_order.color(self.pal().danger)
                                 } else {
                                     to_order
                                 });
@@ -2513,10 +3104,7 @@ impl MaterialCutApp {
                                 ui.end_row();
                                 for (idx, p) in result.part_usage.iter().enumerate() {
                                     ui.horizontal(|ui| {
-                                        let color = egui::Color32::from_hex(
-                                            COLOR_PALETTE[idx % COLOR_PALETTE.len()],
-                                        )
-                                        .unwrap_or(egui::Color32::LIGHT_BLUE);
+                                        let color = theme::canvas::part_color(idx);
                                         let (r, _) = ui.allocate_exact_size(
                                             egui::vec2(10.0, 10.0),
                                             egui::Sense::hover(),
@@ -2528,13 +3116,13 @@ impl MaterialCutApp {
                                     ui.label(p.placed.to_string());
                                     let unplaced = egui::RichText::new(p.unplaced.to_string());
                                     ui.label(if p.unplaced > 0 {
-                                        unplaced.color(RED).strong()
+                                        unplaced.color(self.pal().danger).strong()
                                     } else {
                                         unplaced
                                     });
                                     match (p.unplaced > 0, p.reason) {
                                         (true, Some(reason)) => {
-                                            ui.colored_label(RED, reason.label())
+                                            ui.colored_label(self.pal().danger, reason.label())
                                         }
                                         _ => ui.label(""),
                                     };
@@ -2558,13 +3146,17 @@ impl MaterialCutApp {
                         .on_hover_text("Styled .xlsx workbook")
                         .clicked();
                     ui.separator();
-                    let print_btn = egui::Button::new(egui::RichText::new("Print").strong())
-                        .fill(self.accent())
-                        .rounding(6.0);
-                    do_print = ui
-                        .add_enabled(self.busy_task.is_none(), print_btn)
-                        .on_hover_text("Ctrl+P")
-                        .clicked();
+                    let pal = self.pal();
+                    let idle = self.busy_task.is_none();
+                    do_print = primary_button(ui, pal, |ui| {
+                        ui.add_enabled(
+                            idle,
+                            egui::Button::new(egui::RichText::new("Print").strong())
+                                .rounding(theme::radius::DEFAULT),
+                        )
+                    })
+                    .on_hover_text("Ctrl+P")
+                    .clicked();
                 });
             });
 
@@ -2653,9 +3245,14 @@ impl MaterialCutApp {
         color: egui::Color32,
         bg: egui::Color32,
     ) -> f32 {
-        let width = text.chars().count() as f32 * 5.8 + 6.0;
+        // The plate is sized from the same helper the caller uses to place it,
+        // so the two cannot drift apart.
+        let width = theme::canvas::dim_plate_width(text.chars().count());
         painter.rect_filled(
-            egui::Rect::from_center_size(center, egui::Vec2::new(width, 13.0)),
+            egui::Rect::from_center_size(
+                center,
+                egui::Vec2::new(width, theme::canvas::DIM_PLATE_HEIGHT),
+            ),
             2.0,
             bg,
         );
@@ -2663,7 +3260,7 @@ impl MaterialCutApp {
             center,
             egui::Align2::CENTER_CENTER,
             text,
-            egui::FontId::proportional(10.5),
+            egui::FontId::proportional(theme::text::MICRO),
             color,
         );
         width
@@ -2722,7 +3319,9 @@ impl MaterialCutApp {
 
         let available = ui.available_size_before_wrap();
         let canvas_w = (available.x - 90.0).max(100.0);
-        let canvas_h = (available.y - 130.0).max(100.0);
+        // Reserve the header, the three-line footer and the dimension arrows.
+        // Too small a reserve and the footer is drawn below the panel clip.
+        let canvas_h = (available.y - 150.0).max(100.0);
         let fit = (canvas_w / stock_w).min(canvas_h / stock_h).max(0.0001);
         let scale = (fit * self.canvas_zoom).max(0.0001);
         let scaled_w = stock_w * scale;
@@ -2731,7 +3330,7 @@ impl MaterialCutApp {
         // Cap allocation width so zoom never pushes the panel wider than the
         // viewport; panning reveals the rest, vertical scroll handles height.
         let alloc_w = (scaled_w + 80.0).min(available.x.max(240.0));
-        let alloc_h = scaled_h + 70.0;
+        let alloc_h = scaled_h + 92.0;
         let (response, painter) = ui.allocate_painter(
             egui::Vec2::new(alloc_w, alloc_h),
             egui::Sense::click_and_drag(),
@@ -2751,7 +3350,8 @@ impl MaterialCutApp {
             let scroll_y = ui.input(|i| i.raw_scroll_delta.y);
             if scroll_y != 0.0 {
                 let zoom_factor = if scroll_y > 0.0 { 1.1 } else { 0.9 };
-                self.canvas_zoom = (self.canvas_zoom * zoom_factor).clamp(0.1, 5.0);
+                self.canvas_zoom = (self.canvas_zoom * zoom_factor)
+                    .clamp(crate::settings::ZOOM_MIN, crate::settings::ZOOM_MAX);
             }
         }
 
@@ -2814,9 +3414,7 @@ impl MaterialCutApp {
         );
 
         for cut in sheet.placed_cuts.iter() {
-            let color =
-                egui::Color32::from_hex(COLOR_PALETTE[cut.color_index % COLOR_PALETTE.len()])
-                    .unwrap_or(egui::Color32::LIGHT_BLUE);
+            let color = theme::canvas::part_color(cut.color_index);
             let rect = egui::Rect::from_min_size(
                 egui::Pos2::new(
                     center_x + cut.x as f32 * scale,
@@ -2825,18 +3423,26 @@ impl MaterialCutApp {
                 egui::Vec2::new(cut.width as f32 * scale, cut.height as f32 * scale),
             );
             painter.rect_filled(rect, 2.0, color);
-            painter.rect_stroke(rect, 1.0, egui::Stroke::new(1.0_f32, INK));
+            painter.rect_stroke(
+                rect,
+                1.0,
+                egui::Stroke::new(1.0_f32, theme::canvas::CUT_STROKE),
+            );
             let dims = format!("{}x{}", self.fmt_dim(cut.width), self.fmt_dim(cut.height));
             let bw = rect.width();
             let bh = rect.height();
-            let ink = egui::Color32::from_gray(30);
+            // One ink for the whole cut: this used to be a pair of greys ten
+            // levels apart, a hierarchy nobody could see and two values to keep
+            // in step. The palette is light pastel in every slot, so a single
+            // near-black clears AA everywhere - the test in `theme.rs` holds it.
+            let ink = theme::canvas::CUT_INK;
             if bw >= 110.0 && bh >= 70.0 {
                 painter.text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
                     &cut.label,
                     egui::FontId::default(),
-                    INK,
+                    theme::brand::INK,
                 );
                 let w_text = self.fmt_dim(cut.width);
                 let h_text = self.fmt_dim(cut.height);
@@ -2850,7 +3456,7 @@ impl MaterialCutApp {
                     color,
                     false,
                 );
-                let h_lw = h_text.chars().count() as f32 * 5.8 + 6.0;
+                let h_lw = theme::canvas::dim_plate_width(h_text.chars().count());
                 let h_cx = (h_lw / 2.0 + 3.0).max(9.0);
                 let h_top = rect.top() + 20.0;
                 let h_bottom = rect.bottom() - 5.0;
@@ -2890,26 +3496,34 @@ impl MaterialCutApp {
                         egui::Align2::CENTER_CENTER,
                         &cut.label,
                         egui::FontId::default(),
-                        INK,
+                        theme::brand::INK,
                     );
                     painter.text(
                         rect.center() + egui::Vec2::new(0.0, 9.0),
                         egui::Align2::CENTER_CENTER,
                         &dims,
-                        egui::FontId::proportional(10.0),
-                        egui::Color32::from_gray(40),
+                        egui::FontId::proportional(theme::text::MICRO),
+                        ink,
                     );
                 } else {
                     painter.text(
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
                         &dims,
-                        egui::FontId::proportional(10.0),
-                        INK,
+                        egui::FontId::proportional(theme::text::MICRO),
+                        ink,
                     );
                 }
             }
         }
+
+        // The waste fill is translucent, so what the label has to clear is the
+        // composite against the card the canvas is painted in - not the raw
+        // tint. Reading `window_fill` rather than assuming a palette role keeps
+        // the two in step if the card colour ever changes.
+        let pal = self.pal();
+        let waste_fill = theme::canvas::waste_over(ui.visuals().window_fill);
+        let micro = egui::FontId::proportional(theme::text::MICRO);
 
         for rect in &sheet.waste_rects {
             let r = egui::Rect::from_min_size(
@@ -2919,19 +3533,19 @@ impl MaterialCutApp {
                 ),
                 egui::Vec2::new(rect.width as f32 * scale, rect.height as f32 * scale),
             );
-            painter.rect_filled(
-                r,
-                0.0,
-                egui::Color32::from_rgba_unmultiplied(194, 34, 58, 26),
-            );
-            Self::dashed_rect(&painter, r, CRIMSON, 1.0);
+            painter.rect_filled(r, 0.0, waste_fill);
+            // The fill is deliberately faint - about 1.05:1 against a dark card -
+            // so this dashed boundary is what actually marks the region, and it
+            // is a palette token precisely so the contrast test can hold it to
+            // the UI threshold.
+            Self::dashed_rect(&painter, r, pal.canvas_waste_stroke, 1.0);
             if r.width() > 30.0 && r.height() > 15.0 {
                 painter.text(
                     r.center(),
                     egui::Align2::CENTER_CENTER,
                     "WASTE",
-                    egui::FontId::proportional(9.0),
-                    CRIMSON_DEEP,
+                    micro.clone(),
+                    pal.canvas_waste_label,
                 );
             }
             if r.width() > 52.0 && r.height() > 30.0 {
@@ -2939,8 +3553,8 @@ impl MaterialCutApp {
                     r.center() + egui::Vec2::new(0.0, 12.0),
                     egui::Align2::CENTER_CENTER,
                     format!("{}x{}", self.fmt_dim(rect.width), self.fmt_dim(rect.height)),
-                    egui::FontId::proportional(9.0),
-                    CRIMSON_DEEP,
+                    micro.clone(),
+                    pal.canvas_waste_label,
                 );
             }
         }
@@ -2953,15 +3567,26 @@ impl MaterialCutApp {
                 ),
                 egui::Vec2::new(rect.width as f32 * scale, rect.height as f32 * scale),
             );
-            painter.rect_filled(r, 0.0, egui::Color32::from_rgb(204, 255, 204));
-            painter.rect_stroke(r, 0.0, egui::Stroke::new(1.0_f32, GREEN));
+            painter.rect_filled(r, 0.0, theme::canvas::OFFCUT_FILL);
+            // The edge is the same deep green as the label, not the theme's
+            // `success`: in dark mode the semantic success colour is a light
+            // mint chosen to read on a dark panel, and against the pale fill it
+            // is 1.6:1 - the border all but disappeared. In light mode the old
+            // pairing cleared AA, so the defect was dark-only; the token test
+            // now covers both. Offcut is a plot colour, fixed across themes for
+            // the same reason the part fills are: the exports draw it too.
+            painter.rect_stroke(
+                r,
+                0.0,
+                egui::Stroke::new(1.0_f32, theme::canvas::OFFCUT_LABEL),
+            );
             if r.width() > 30.0 && r.height() > 15.0 {
                 painter.text(
                     r.center() - egui::Vec2::new(0.0, 8.0),
                     egui::Align2::CENTER_CENTER,
                     "OFFCUT",
-                    egui::FontId::proportional(10.0),
-                    egui::Color32::from_rgb(0, 100, 0),
+                    micro.clone(),
+                    theme::canvas::OFFCUT_LABEL,
                 );
             }
             if r.width() > 58.0 && r.height() > 30.0 {
@@ -2969,68 +3594,148 @@ impl MaterialCutApp {
                     r.center() + egui::Vec2::new(0.0, 7.0),
                     egui::Align2::CENTER_CENTER,
                     format!("{}x{}", self.fmt_dim(rect.width), self.fmt_dim(rect.height)),
-                    egui::FontId::proportional(10.0),
-                    egui::Color32::from_rgb(0, 100, 0),
+                    micro.clone(),
+                    theme::canvas::OFFCUT_LABEL,
                 );
             }
         }
 
-        let legend_y = center_y + scaled_h + 8.0;
-        painter.text(
-            egui::Pos2::new(center_x, legend_y),
-            egui::Align2::LEFT_TOP,
-            format!(
-                "Empty areas {}{} or larger on both sides are reusable offcuts",
-                self.fmt_dim(self.project.min_offcut_size),
-                unit
-            ),
-            egui::FontId::proportional(10.0),
-            STEEL,
-        );
-        let waste_dims: Vec<String> = sheet
-            .waste_rects
-            .iter()
-            .map(|r| format!("{}x{}", self.fmt_dim(r.width), self.fmt_dim(r.height)))
-            .collect();
-        let offcut_dims: Vec<String> = sheet
-            .offcut_rects
-            .iter()
-            .map(|r| format!("{}x{}", self.fmt_dim(r.width), self.fmt_dim(r.height)))
-            .collect();
-        painter.text(
-            egui::Pos2::new(center_x, legend_y + 14.0),
-            egui::Align2::LEFT_TOP,
-            format!(
-                "Waste ({}): {}   |   Offcuts ({}): {}",
-                waste_dims.len(),
-                if waste_dims.is_empty() {
-                    "-".to_string()
-                } else {
-                    waste_dims.join(", ")
-                },
-                offcut_dims.len(),
-                if offcut_dims.is_empty() {
-                    "-".to_string()
-                } else {
-                    offcut_dims.join(", ")
-                },
-            ),
-            egui::FontId::proportional(10.0),
-            STEEL,
-        );
+        // ---- footer ------------------------------------------------------
+        // Three stacked lines. It used to be one left-aligned line of prose and
+        // one right-aligned line of percentages sharing a y, which collided the
+        // moment the sheet was narrower than the prose ("...reusable offcuts"
+        // ran straight into "Used: 84.7%"), and a detail line that overflowed
+        // the panel edge instead of truncating.
         let stock_area = (stock_w as f64) * (stock_h as f64);
-        painter.text(
-            egui::Pos2::new(center_x + scaled_w, legend_y),
-            egui::Align2::RIGHT_TOP,
-            format!(
-                "Used: {:.1}% | Waste: {:.1}% | Offcut: {:.1}%",
+        let font = egui::FontId::proportional(theme::text::CAPTION);
+        let weak = self.pal().text_weak;
+        let legend_y = center_y + scaled_h + theme::space::SNUG;
+        let avail_w = scaled_w.max(180.0);
+        let line_h = theme::text::CAPTION + 3.0;
+
+        // Line 1: composition of this sheet. Each figure carries the colour of
+        // the fill it describes, so the reader maps number to drawing by colour
+        // rather than by remembering which of three grey numbers was which.
+        let mut pen = center_x;
+        for (i, (label, pct, colour)) in [
+            (
+                "Used",
                 100.0 * sheet.used_area / stock_area,
-                100.0 * sheet.waste_area / stock_area,
-                100.0 * sheet.offcut_area / stock_area,
+                self.pal().text,
             ),
-            egui::FontId::proportional(10.0),
-            STEEL,
+            (
+                "Waste",
+                100.0 * sheet.waste_area / stock_area,
+                self.pal().danger,
+            ),
+            (
+                "Offcut",
+                100.0 * sheet.offcut_area / stock_area,
+                self.pal().success,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let text = if i == 0 {
+                format!("{} {:.1}%", label, pct)
+            } else {
+                format!("   {} {:.1}%", label, pct)
+            };
+            let galley = ui
+                .ctx()
+                .fonts(|f| f.layout_no_wrap(text, font.clone(), colour));
+            // Stop before the figure would overrun the sheet, so a zoomed-out
+            // canvas drops figures instead of painting them outside the panel.
+            if pen + galley.size().x > center_x + avail_w {
+                break;
+            }
+            painter.galley(egui::pos2(pen, legend_y), galley.clone(), colour);
+            pen += galley.size().x;
+        }
+
+        // Line 2: what separates an offcut from waste. Static per project, but
+        // it is the only place the rule is visible next to the drawing, so it
+        // stays - just on its own line where it cannot collide.
+        let rule = format!(
+            "Reusable offcut: at least {}x{}{}",
+            self.fmt_dim(self.project.min_offcut_size),
+            self.fmt_dim(self.project.min_offcut_size),
+            unit
         );
+        let rule = Self::ellipsise(ui.ctx(), &rule, &font, avail_w);
+        let galley = ui
+            .ctx()
+            .fonts(|f| f.layout_no_wrap(rule, font.clone(), weak));
+        painter.galley(egui::pos2(center_x, legend_y + line_h), galley, weak);
+
+        // Line 3: the actual rectangles, with repeats collapsed. A sheet with ten
+        // identical 600x4 strips reads "600x4 x10" rather than ten copies of the
+        // same string, which is what made this line too wide to begin with.
+        let dims = |rects: &[Rect]| -> String {
+            let mut groups: Vec<(String, usize)> = Vec::new();
+            for r in rects {
+                let key = format!("{}x{}", self.fmt_dim(r.width), self.fmt_dim(r.height));
+                match groups.iter_mut().find(|(k, _)| k.as_str() == key) {
+                    Some((_, n)) => *n += 1,
+                    None => groups.push((key, 1)),
+                }
+            }
+            if groups.is_empty() {
+                return "-".to_string();
+            }
+            groups
+                .into_iter()
+                .map(|(k, n)| {
+                    if n == 1 {
+                        k
+                    } else {
+                        format!("{} \u{00d7}{}", k, n)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let detail = format!(
+            "Waste ({}): {}   \u{00b7}   Offcuts ({}): {}",
+            sheet.waste_rects.len(),
+            dims(&sheet.waste_rects),
+            sheet.offcut_rects.len(),
+            dims(&sheet.offcut_rects),
+        );
+        let detail = Self::ellipsise(ui.ctx(), &detail, &font, avail_w);
+        let galley = ui.ctx().fonts(|f| f.layout_no_wrap(detail, font, weak));
+        painter.galley(egui::pos2(center_x, legend_y + 2.0 * line_h), galley, weak);
+    }
+
+    /// Shorten `text` with an ellipsis until it fits `max_w`.
+    ///
+    /// Painter text neither wraps nor clips, so anything measured-free runs off
+    /// the panel. Binary search on the character count, because the widths are
+    /// not proportional to the count once mixed scripts are involved.
+    fn ellipsise(ctx: &egui::Context, text: &str, font: &egui::FontId, max_w: f32) -> String {
+        let width = |s: &str| {
+            ctx.fonts(|f| {
+                f.layout_no_wrap(s.to_owned(), font.clone(), egui::Color32::WHITE)
+                    .size()
+                    .x
+            })
+        };
+        if width(text) <= max_w {
+            return text.to_owned();
+        }
+        let chars: Vec<char> = text.chars().collect();
+        let (mut lo, mut hi) = (0usize, chars.len());
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            let candidate: String = chars[..mid].iter().collect::<String>() + "\u{2026}";
+            if width(&candidate) <= max_w {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        chars[..lo].iter().collect::<String>() + "\u{2026}"
     }
 }
 
@@ -3042,39 +3747,28 @@ impl MaterialCutApp {
         ui.separator();
         ui.label("Theme:");
         ui.horizontal(|ui| {
-            if ui
-                .selectable_label(self.theme == ThemeMode::Dark, "Dark")
-                .clicked()
-            {
-                self.theme = ThemeMode::Dark;
-            }
-            if ui
-                .selectable_label(self.theme == ThemeMode::Light, "Light")
-                .clicked()
-            {
-                self.theme = ThemeMode::Light;
+            if let Some(mode) = segmented(
+                ui,
+                self.pal(),
+                self.theme,
+                &[(ThemeMode::Dark, "Dark"), (ThemeMode::Light, "Light")],
+            ) {
+                self.theme = mode;
             }
         });
         ui.separator();
         ui.label("Unit system:");
         ui.horizontal(|ui| {
-            if ui
-                .selectable_label(
-                    self.project.unit_system == UnitSystem::Metric,
-                    "Metric (mm)",
-                )
-                .clicked()
-            {
-                self.set_unit_system(UnitSystem::Metric);
-            }
-            if ui
-                .selectable_label(
-                    self.project.unit_system == UnitSystem::Imperial,
-                    "Imperial (in)",
-                )
-                .clicked()
-            {
-                self.set_unit_system(UnitSystem::Imperial);
+            if let Some(unit) = segmented(
+                ui,
+                self.pal(),
+                self.project.unit_system,
+                &[
+                    (UnitSystem::Metric, "Metric (mm)"),
+                    (UnitSystem::Imperial, "Imperial (in)"),
+                ],
+            ) {
+                self.set_unit_system(unit);
             }
         });
         ui.separator();
@@ -3083,7 +3777,7 @@ impl MaterialCutApp {
         ui.label(
             egui::RichText::new("Keyboard shortcuts")
                 .strong()
-                .size(13.0),
+                .size(theme::text::BODY),
         );
         egui::Grid::new("shortcut_grid")
             .num_columns(2)
@@ -3109,9 +3803,9 @@ impl MaterialCutApp {
                 env!("CARGO_PKG_VERSION")
             ))
             .weak()
-            .size(11.0),
+            .size(theme::text::CAPTION),
         );
-        ui.add_space(6.0);
+        ui.add_space(theme::space::SNUG);
         if ui.button("Close").clicked() {
             self.show_settings = false;
         }
@@ -3120,7 +3814,8 @@ impl MaterialCutApp {
     fn export_csv(&mut self) {
         self.ensure_calculated();
         let result = self.calculation_result.as_ref().unwrap();
-        if let Some(path) = rfd::FileDialog::new()
+        if let Some(path) = self
+            .file_dialog()
             .add_filter("CSV", &["csv"])
             .set_file_name("cut_list.csv")
             .save_file()
@@ -3129,13 +3824,15 @@ impl MaterialCutApp {
                 Ok(()) => self.set_status(format!("Exported CSV: {}", path.display())),
                 Err(e) => self.set_error(format!("CSV export error: {}", e)),
             }
+            self.remember_dir(&path);
         }
     }
 
     fn export_stock_csv(&mut self) {
         self.ensure_calculated();
         let result = self.calculation_result.as_ref().unwrap();
-        if let Some(path) = rfd::FileDialog::new()
+        if let Some(path) = self
+            .file_dialog()
             .add_filter("CSV", &["csv"])
             .set_file_name("stock_summary.csv")
             .save_file()
@@ -3144,13 +3841,15 @@ impl MaterialCutApp {
                 Ok(()) => self.set_status(format!("Exported stock summary: {}", path.display())),
                 Err(e) => self.set_error(format!("CSV export error: {}", e)),
             }
+            self.remember_dir(&path);
         }
     }
 
     fn export_svg(&mut self) {
         self.ensure_calculated();
         let result = self.calculation_result.as_ref().unwrap();
-        if let Some(path) = rfd::FileDialog::new()
+        if let Some(path) = self
+            .file_dialog()
             .add_filter("SVG", &["svg"])
             .set_file_name("layout.svg")
             .save_file()
@@ -3159,13 +3858,15 @@ impl MaterialCutApp {
                 Ok(()) => self.set_status(format!("Exported SVG: {}", path.display())),
                 Err(e) => self.set_error(format!("SVG export error: {}", e)),
             }
+            self.remember_dir(&path);
         }
     }
 
     fn export_html(&mut self) {
         self.ensure_calculated();
         let result = self.calculation_result.as_ref().unwrap();
-        if let Some(path) = rfd::FileDialog::new()
+        if let Some(path) = self
+            .file_dialog()
             .add_filter("HTML", &["html"])
             .set_file_name("report.html")
             .save_file()
@@ -3174,19 +3875,23 @@ impl MaterialCutApp {
                 Ok(()) => self.set_status(format!("Exported HTML: {}", path.display())),
                 Err(e) => self.set_error(format!("HTML export error: {}", e)),
             }
+            self.remember_dir(&path);
         }
     }
 
     fn export_pdf(&mut self) {
         self.ensure_calculated();
         let result = self.calculation_result.as_ref().unwrap();
-        if let Some(path) = rfd::FileDialog::new()
+        if let Some(path) = self
+            .file_dialog()
             .add_filter("PDF", &["pdf"])
             .set_file_name("cut_report.pdf")
             .save_file()
         {
             let result = result.clone();
             let project = self.project.clone();
+            // Before the closure: it moves `path` into the worker thread.
+            self.remember_dir(&path);
             self.run_background("Generating PDF report…", move || {
                 export_report_pdf(&result, &project, &path)
                     .map(|_| format!("Exported PDF: {}", path.display()))
@@ -3198,13 +3903,16 @@ impl MaterialCutApp {
     fn export_excel(&mut self) {
         self.ensure_calculated();
         let result = self.calculation_result.as_ref().unwrap();
-        if let Some(path) = rfd::FileDialog::new()
+        if let Some(path) = self
+            .file_dialog()
             .add_filter("Excel Workbook", &["xlsx"])
             .set_file_name("cut_report.xlsx")
             .save_file()
         {
             let result = result.clone();
             let project = self.project.clone();
+            // Before the closure: it moves `path` into the worker thread.
+            self.remember_dir(&path);
             self.run_background("Generating Excel workbook…", move || {
                 export_workbook_xlsx(&result, &project, &path)
                     .map(|_| format!("Exported Excel: {}", path.display()))
@@ -3565,5 +4273,63 @@ mod tests {
         app.tick_calculation(&ctx);
 
         assert!(app.calc_task.is_some(), "the first answer must be produced");
+    }
+}
+
+/// Write an egui framebuffer to a PNG.
+///
+/// Lives here rather than in `io.rs` because it is a debugging aid for this
+/// module, not part of the project file format.
+fn write_screenshot_png(path: &Path, image: &egui::ColorImage) -> Result<(), String> {
+    let [w, h] = image.size;
+    if w == 0 || h == 0 {
+        return Err("the window reported an empty framebuffer".to_string());
+    }
+    let mut rgba = Vec::with_capacity(w * h * 4);
+    for px in &image.pixels {
+        rgba.extend_from_slice(&[px.r(), px.g(), px.b(), px.a()]);
+    }
+    let file = std::fs::File::create(path).map_err(|e| format!("create: {}", e))?;
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), w as u32, h as u32);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder
+        .write_header()
+        .map_err(|e| format!("header: {}", e))?;
+    writer
+        .write_image_data(&rgba)
+        .map_err(|e| format!("write: {}", e))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod fixture {
+    use super::*;
+    #[test]
+    fn write_manual_check_fixture() {
+        let mut p = Project::new();
+        p.stock = vec![StockSheet::new("S-001".into(), 2440.0, 1220.0, 10)];
+        p.parts = vec![
+            Part::new("Door".into(), 600.0, 400.0, 8),
+            Part::new("Shelf".into(), 500.0, 300.0, 12),
+        ];
+        p.kerf = 4.0;
+        p.min_offcut_size = 300.0;
+        let r = calculate(&p);
+        for s in &r.sheets {
+            let area = s.sheet_width * s.sheet_height;
+            eprintln!(
+                "sheet {} used {:.0} ({:.1}%) waste {:.0} ({:.1}%) offcut {:.0} ({:.1}%) sum {:.1}%",
+                s.sheet_index,
+                s.used_area,
+                100.0 * s.used_area / area,
+                s.waste_area,
+                100.0 * s.waste_area / area,
+                s.offcut_area,
+                100.0 * s.offcut_area / area,
+                100.0 * (s.used_area + s.waste_area + s.offcut_area) / area,
+            );
+        }
+        crate::io::save_project(&p, Some(&r), &PathBuf::from(".fixture.hgb")).unwrap();
     }
 }

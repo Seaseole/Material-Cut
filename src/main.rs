@@ -9,7 +9,9 @@ mod logfile;
 mod model;
 mod packer;
 mod recent;
+mod settings;
 mod splash;
+mod theme;
 mod ui;
 mod units;
 
@@ -33,10 +35,29 @@ fn main() -> Result<(), eframe::Error> {
         tracing::info!("Log file: {}", path.display());
     }
 
-    // File association / "Open with": the project path arrives as the first argument
-    let startup_file = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    // File association / "Open with": the project path arrives as the first argument.
+    // `--screenshot <path>` is a developer aid: render the window to a PNG and exit,
+    // so a UI change can be looked at rather than assumed.
+    let mut startup_file: Option<std::path::PathBuf> = None;
+    let mut screenshot: Option<std::path::PathBuf> = None;
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--screenshot" {
+            match args.next() {
+                Some(path) => screenshot = Some(std::path::PathBuf::from(path)),
+                None => {
+                    tracing::warn!("--screenshot needs an output path; ignoring");
+                }
+            }
+        } else if startup_file.is_none() {
+            startup_file = Some(std::path::PathBuf::from(arg));
+        }
+    }
     if let Some(path) = &startup_file {
         tracing::info!("Opening from command line: {}", path.display());
+    }
+    if let Some(path) = &screenshot {
+        tracing::info!("Screenshot mode: will write {}", path.display());
     }
 
     // Held for the rest of `main`: dropping it would release the lock while the window
@@ -82,13 +103,21 @@ fn main() -> Result<(), eframe::Error> {
         ..Default::default()
     };
 
+    // The splash paints over the app for a couple of seconds, which would be the
+    // thing captured. A screenshot run goes straight to the UI.
+    let skip_splash = screenshot.is_some();
     eframe::run_native(
         "HighBlossom PTY (Ltd)",
         options,
         Box::new(move |_cc| {
-            Box::new(splash::SplashApp::new(
-                ui::MaterialCutApp::new().with_startup_file(startup_file),
-            ))
+            let app = ui::MaterialCutApp::new()
+                .with_startup_file(startup_file)
+                .with_screenshot(screenshot);
+            if skip_splash {
+                Box::new(app) as Box<dyn eframe::App>
+            } else {
+                Box::new(splash::SplashApp::new(app)) as Box<dyn eframe::App>
+            }
         }),
     )
 }

@@ -247,22 +247,16 @@ pub fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
 
 // ---------------------------------------------------------------- thumbnail
 
-const BG: [u8; 3] = [0x23, 0x25, 0x2B];
+/// Thumbnail backdrop: the dark theme's card surface, so a recent-project card
+/// looks like the canvas it previews.
+///
+/// This used to be a hand-written copy of that token and had drifted one step
+/// off in the green channel. `matches_the_theme_it_previews` below pins it.
+const BG: [u8; 3] = [0x23, 0x24, 0x2B];
 const GLASS: [u8; 3] = [0xCF, 0xE3, 0xEE];
 const EDGE: [u8; 3] = [0x7C, 0x8A, 0xA0];
 const OUTLINE: [u8; 3] = [0x3A, 0x3E, 0x4A];
 const CRIMSON: [u8; 3] = [0xC2, 0x22, 0x3A];
-/// Same pastel fills the layout canvas uses for cut parts.
-const PALETTE: [[u8; 3]; 8] = [
-    [0xCB, 0xBE, 0xEB],
-    [0xFF, 0xDF, 0xBA],
-    [0xFF, 0xFF, 0xBA],
-    [0xC7, 0xCE, 0xEA],
-    [0xE2, 0xD5, 0xF1],
-    [0xBA, 0xE1, 0xFF],
-    [0xD0, 0xC4, 0xDF],
-    [0xF2, 0xC6, 0xE7],
-];
 
 struct Canvas {
     w: usize,
@@ -355,7 +349,13 @@ pub fn render_thumbnail(
         for c in &s.placed_cuts {
             let (x0, y0) = (ox + c.x * scale, oy + c.y * scale);
             let (x1, y1) = (x0 + c.width * scale, y0 + c.height * scale);
-            cv.fill_rect(x0, y0, x1, y1, PALETTE[c.color_index % PALETTE.len()]);
+            cv.fill_rect(
+                x0,
+                y0,
+                x1,
+                y1,
+                crate::theme::canvas::part_rgb(c.color_index),
+            );
             cv.stroke_rect(x0, y0, x1, y1, OUTLINE);
         }
     } else {
@@ -425,7 +425,23 @@ mod tests {
             "thumbnail must not be a flat colour"
         );
         // A cut colour from the palette must appear
-        assert!(px.chunks(4).any(|c| c[..3] == PALETTE[0]));
+        assert!(px
+            .chunks(4)
+            .any(|c| c[..3] == crate::theme::canvas::part_rgb(0)));
+    }
+
+    /// The thumbnail backdrop is a hand-written copy of the dark theme's card
+    /// surface, because this module renders pixels and must not pull `egui`
+    /// into the file-format path. A copy is only safe if something checks it:
+    /// it had already drifted one step off in the green channel, unnoticed.
+    #[test]
+    fn matches_the_theme_it_previews() {
+        let surface = crate::theme::Palette::dark().surface_raised;
+        assert_eq!(
+            BG,
+            [surface.r(), surface.g(), surface.b()],
+            "the thumbnail background must equal the dark card token"
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 [package]
 name = "material_cut"
-version = "0.1.2"
+version = "0.1.4-beta"
 edition = "2021"
 description = "Material Cut - Glass Cutting Optimizer"
 

@@ -312,9 +312,11 @@ pub fn export_layout_svg(
     unit: &str,
     path: &Path,
 ) -> Result<(), String> {
-    let colors = [
-        "#CBBEEB", "#FFDFBA", "#FFFFBA", "#C7CEEA", "#E2D5F1", "#BAE1FF", "#D0C4DF", "#F2C6E7",
-    ];
+    // The same eight plot colours the canvas draws, read from the token module,
+    // so a printed layout and an on-screen layout cannot disagree about which
+    // part is which. This array used to be a second copy here and a third in the
+    // PDF engine, which is exactly how a brand colour drifts.
+    let colors = crate::theme::canvas::PART_PALETTE;
     let max_w = result
         .sheets
         .iter()
